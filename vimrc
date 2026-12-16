@@ -219,6 +219,13 @@ if has('gui_running')
   else
     let $FZF_INSTALLED = 'false'
   endif
+  set termguicolors
+  let g:terminal_ansi_colors = [
+        \ '#101212', '#458588', '#689d6a', '#98971a',
+        \ '#b16286', '#ed655c', '#fbf1c7', '#d79921',
+        \ '#928374', '#83a598', '#8ec07c', '#b8bb26',
+        \ '#d3869b', '#fb4934', '#ebdbb2', '#fabd2f',
+        \ ]
   unlet! s:fzf_bin s:fzf_root
 elseif &term != 'linux'
   let &t_SI = "\e[1 q\e]12;#fabd2f\007"
@@ -288,7 +295,7 @@ let HL_HiCurLine = "HL_HiCurLine"
 hi CursorBlock guibg=#00afaf guifg=#fbf1c7
 hi CursorBar   guibg=#fabd2f guifg=#fbf1c7
 hi CursorBar2  guibg=Red     guifg=#fbf1c7
-
+hi Terminal    guibg=#101212 guifg=#fbf1c7
 " }}}
 " File formats {{{
 if has('win16') || has('win32') || has('win64')
@@ -960,7 +967,7 @@ function! TBTmuxSplit(...) " {{{
     let p = '-p' . l:p
   endif
   if l:pup == 1
-    execute 'silent !tmux-popup -t \' . $TMUX_PANE . ' -E --src "' . l:fdir . '" &'
+    execute 'silent !tmux-popup -t \' . $TMUX_PANE . ' --src "' . l:fdir . '" &'
   elseif l:wnd == 0
     execute 'silent !tmux split-window ' . l:dir . ' ' . l:p . ' -c "' . l:fdir . '"' . ' ' . l:epar
   else
@@ -1646,12 +1653,10 @@ endif
 if filereadable(".vimrc") && getcwd() != $HOME
   set secure
   source .vimrc
-  echomsg "local .vimrc loaded"
 endif
 if filereadable("./.vim/vimrc")
   set secure
   source ./.vim/vimrc
-  echomsg "local .vim/vimrc loaded"
 endif
 " }}}
 " Plugins {{{
@@ -2004,3 +2009,4 @@ nmap    <Leader><Leader>k      1000k
 " Akward issue with usage of fzf within vim in some cases {{{
 source $HOME/.vim/autoload/fugitive.vim
 " }}}
+set secure
