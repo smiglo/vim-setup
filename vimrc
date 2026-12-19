@@ -1114,7 +1114,7 @@ function! ClipStore(reg)
   endif
   if $CLIP_FILE == "" | return | endif
   call writefile(getreg(a:reg, 1, 1), $CLIP_FILE . ".vim", "s")
-  let out = system("$SCRIPT_PATH/bin/oth/tmux-xclip --put $CLIP_FILE.vim")
+  let out = system("$SCRIPT_PATH/bin/tmux/tmux-xclip --put $CLIP_FILE.vim")
 endfunction
 function! ClipPaste(cmd, clip)
   if has('gui_running') || $TMUX == ""
@@ -1123,7 +1123,7 @@ function! ClipPaste(cmd, clip)
   endif
   let y_store = @y
   if a:clip == "xclip-get"
-    let @y = system("$SCRIPT_PATH/bin/oth/tmux-xclip --get")
+    let @y = system("$SCRIPT_PATH/bin/tmux/tmux-xclip --get")
   elseif $TMUX != ""
     if a:clip == "last"
       let @y = system("tmux show-buffer")
@@ -1165,11 +1165,13 @@ nnoremap <silent> <Leader>cf  :let @f = expand("%")   <BAR> let @+=@f<CR>
 nnoremap <silent> <Leader>cF  :let @f = expand("%:t") <BAR> let @+=@f<CR>
 nnoremap <silent> <Leader>cFF :let @f = expand("%:p") <BAR> let @+=@f<CR>
 nnoremap          <Leader>/-  /\m[–—“”’]/<CR>
-nnoremap          <Leader>DD  ggVGd
 nnoremap          <Leader>q   :q!<CR>
 nnoremap          tq          :q!<CR>
 nnoremap          tw          :w!<CR>
 vnoremap <CR> y
+nnoremap <Leader>DD       ggVGd
+nnoremap <Leader>D<Down>  VGd
+nnoremap <Leader>D<Up>    Vggd
 " move to newet jump location with <c-n> (as older with <c-o>), also stores
 " that functionality that is later lost by mapping done for tab (%)
 nnoremap <c-n> <c-i>
