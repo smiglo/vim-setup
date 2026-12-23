@@ -1,4 +1,4 @@
-" vim match-up - matchit replacement and more
+" vim match-up - even better matching
 "
 " Maintainer: Andy Massimino
 " Email:      a@normed.space
@@ -7,13 +7,18 @@
 let s:save_cpo = &cpo
 set cpo&vim
 
-" TODO redo this
-function! matchup#motion#op(motion)
+" TODO this can probably be simplified
+function! matchup#motion#op(motion) abort
+  call matchup#motion_force()
   let l:sid = matchup#motion_sid()
   let s:v_operator = v:operator
   execute 'normal' l:sid.'(wise)' . (v:count > 0 ? v:count : '')
         \ . l:sid.'(matchup-'.a:motion.')'
   unlet s:v_operator
+endfunction
+
+function! matchup#motion#getoper() abort
+  return get(s:, 'v_operator', '')
 endfunction
 
 function! matchup#motion#find_matching_pair(visual, down) " {{{1
@@ -25,7 +30,8 @@ function! matchup#motion#find_matching_pair(visual, down) " {{{1
     normal! gv
   endif
 
-  if a:down && l:count > g:matchup_motion_override_Npercent
+  if a:down && g:matchup_motion_override_Npercent < 100
+        \ && l:count > g:matchup_motion_override_Npercent
     " TODO: dv50% does not work properly
     if a:visual && l:is_oper
       normal! V
@@ -34,21 +40,31 @@ function! matchup#motion#find_matching_pair(visual, down) " {{{1
     return
   endif
 
-  " disable the timeout
-  call matchup#perf#timeout_start(0)
+  if s:in_indentexpr()
+    call matchup#perf#timeout_start(300)
+    " fix bug where column is incorrect in indent expression
+    if !&startofline && col('.') >= col('$')
+      normal! ^
+    endif
+  else
+    " set the timeout fairly high for interactive use
+    call matchup#perf#timeout_start(1000)
+  endif
 
   " get a delim where the cursor is
   let l:delim = matchup#delim#get_current('all', 'both_all')
+  if l:delim is 0 | return | endif
   if empty(l:delim)
     " otherwise search forward
     let l:delim = matchup#delim#get_next('all', 'both_all')
     if empty(l:delim) | return | endif
   endif
 
+  let l:matches = matchup#delim#get_matching(l:delim, 1)
+  if len(l:matches) <= (l:delim.side ==# 'mid' ? 2 : 1) | return | endif
+
   " loop count number of times
   for l:dummy in range(l:count1)
-    let l:matches = matchup#delim#get_matching(l:delim, 1)
-    if len(l:matches) <= (l:delim.side ==# 'mid' ? 2 : 1) | return | endif
     if !has_key(l:delim, 'links') | return | endif
     let l:delim = get(l:delim.links, a:down ? 'next' : 'prev', {})
     if empty(l:delim) | return | endif
@@ -70,7 +86,9 @@ function! matchup#motion#find_matching_pair(visual, down) " {{{1
 
   let l:start_pos = matchup#pos#get_cursor()
 
-  normal! m`
+  if !g:matchup_motion_keepjumps
+    normal! m`
+  endif
 
   " column position of last character in match
   let l:eom = l:delim.cnum + matchup#delim#end_offset(l:delim)
@@ -125,15 +143,28 @@ function! matchup#motion#find_matching_pair(visual, down) " {{{1
   endif
 
   call matchup#pos#set_cursor(l:lnum, l:column)
+
   if stridx(&foldopen, 'percent') >= 0
     normal! zv
   endif
 endfunction
 
+function! s:in_indentexpr()
+  try
+    throw '_'
+  catch /_/
+    if v:throwpoint =~# 'GetVimIndent'
+      return 1
+    endif
+  endtry
+  return 0
+endfunction
+
 " }}}1
-function! matchup#motion#find_unmatched(visual, down) " {{{1
+function! matchup#motion#find_unmatched(visual, down, ...) " {{{1
   call matchup#perf#tic('motion#find_unmatched')
 
+  let l:opts = a:0 ? a:1 : {}
   let l:count = v:count1
 
   let l:is_oper = !empty(get(s:, 'v_operator', ''))
@@ -144,15 +175,17 @@ function! matchup#motion#find_unmatched(visual, down) " {{{1
     normal! gv
   endif
 
-  " set the timeout fairly high
-  call matchup#perf#timeout_start(750)
+  " set the timeout fairly high by default
+  let l:timeout = get(l:opts, 'timeout', 750)
+  call matchup#perf#timeout_start(l:timeout)
 
-  for l:second_try in range(2)
+  for l:tries in range(3)
     let [l:open, l:close] = matchup#delim#get_surrounding('delim_all',
-          \ l:second_try ? l:count : 1)
+          \ l:tries ? l:count : 1,
+          \ { 'check_skip': get(l:opts, '__where_impl__', 0) })
 
     if empty(l:open) || empty(l:close)
-      call matchup#perf#toc('motion#find_unmatched', 'fail'.l:second_try)
+      call matchup#perf#toc('motion#find_unmatched', 'fail'.l:tries)
       return
     endif
 
@@ -164,7 +197,7 @@ function! matchup#motion#find_unmatched(visual, down) " {{{1
     " this is an exclusive motion, ]%
     if l:delim.side ==# 'close'
       if l:exclusive
-        let l:new_pos[1] -= 1
+        let l:new_pos = matchup#pos#prev_eol(l:new_pos)[1:2]
       else
         let l:new_pos[1] += matchup#delim#end_offset(l:delim)
       endif
@@ -173,12 +206,18 @@ function! matchup#motion#find_unmatched(visual, down) " {{{1
     " if the cursor didn't move, increment count
     if matchup#pos#equal(l:save_pos, l:new_pos)
       let l:count += 1
+    elseif l:tries
+      break
     endif
 
     if l:count <= 1
       break
     endif
   endfor
+
+  if a:down && !l:is_oper
+    let l:new_pos[1] = matchup#delim#jump_target(l:delim)
+  endif
 
   " this is an exclusive motion, [%
   if !a:down && l:exclusive
@@ -201,7 +240,11 @@ function! matchup#motion#find_unmatched(visual, down) " {{{1
     let l:new_pos = matchup#pos#next_eol(l:new_pos)[1:2]
   endif
 
-  normal! m`
+  if get(l:opts, '__where_impl__', 0)
+    let l:opts.delim = l:delim
+  elseif !g:matchup_motion_keepjumps
+    normal! m`
+  endif
   call matchup#pos#set_cursor(l:new_pos)
 
   call matchup#perf#toc('motion#find_unmatched', 'done')
@@ -212,6 +255,8 @@ function! matchup#motion#jump_inside(visual) " {{{1
   let l:count = v:count1
 
   let l:save_pos = matchup#pos#get_cursor()
+
+  call matchup#perf#timeout_start(750)
 
   if a:visual
     normal! gv
@@ -242,7 +287,8 @@ function! matchup#motion#jump_inside(visual) " {{{1
   let l:new_pos = matchup#pos#next(l:new_pos)
 
   " this is an exclusive motion except when dealing with whitespace
-  if !empty(get(s:, 'v_operator', ''))
+  let l:is_oper = !empty(get(s:, 'v_operator', ''))
+  if l:is_oper
         \ && g:v_motion_force !=# 'v' && g:v_motion_force !=# "\<c-v>"
     while matchup#util#in_whitespace(l:new_pos[1], l:new_pos[2])
       let l:new_pos = matchup#pos#next(l:new_pos)
@@ -250,12 +296,79 @@ function! matchup#motion#jump_inside(visual) " {{{1
     let l:new_pos = matchup#pos#prev(l:new_pos)
   endif
 
+  " jump ahead if inside indent
+  if !l:is_oper && matchup#util#in_indent(l:new_pos[1], l:new_pos[2])
+    let l:new_pos[2] = 1 + strlen(matchstr(
+          \ getline(l:new_pos[1]), '^\s\+'))
+  endif
+
   " handle selection option 'exclusive' (motion only goes forwards)
   if a:visual && &selection ==# 'exclusive'
     let l:new_pos = matchup#pos#next_eol(l:new_pos)
   endif
 
-  normal! m`
+  if !g:matchup_motion_keepjumps
+    normal! m`
+  endif
+  call matchup#pos#set_cursor(l:new_pos)
+endfunction
+
+" }}}1
+function! matchup#motion#jump_inside_prev(visual) abort " {{{1
+  let l:count = v:count1
+
+  let l:save_pos = matchup#pos#get_cursor()
+
+  call matchup#perf#timeout_start(750)
+
+  if a:visual
+    normal! gv
+  endif
+
+  for l:counter in range(l:count)
+    let l:delim = matchup#delim#get_current('all', 'open')
+    if !empty(l:delim)
+      call matchup#pos#set_cursor(matchup#pos#prev(l:delim))
+    endif
+
+    for l:tries in range(2)
+      let l:delim = matchup#delim#get_prev('all', 'open')
+
+      if empty(l:delim)
+	call matchup#pos#set_cursor(l:save_pos)
+	return
+      endif
+
+      let l:new_pos = matchup#pos#(l:delim)
+      let l:new_pos[1] += matchup#delim#end_offset(l:delim)
+      let l:new_pos = matchup#pos#next(l:new_pos)
+
+      " jump ahead if inside indent
+      if matchup#util#in_indent(l:new_pos[1], l:new_pos[2])
+	let l:new_pos[2] = 1 + strlen(matchstr(
+	      \ getline(l:new_pos[1]), '^\s\+'))
+      endif
+
+      if matchup#pos#smaller(l:new_pos, l:save_pos)
+	break
+      endif
+
+      call matchup#pos#set_cursor(matchup#pos#prev_eol(l:delim))
+    endfor
+  endfor
+
+  call matchup#pos#set_cursor(l:save_pos)
+
+  let l:is_oper = !empty(get(s:, 'v_operator', ''))
+
+  " handle selection option 'exclusive'
+  if l:is_oper && &selection ==# 'exclusive'
+    let l:new_pos = matchup#pos#next_eol(l:new_pos)
+  endif
+
+  if !g:matchup_motion_keepjumps
+    normal! m`
+  endif
   call matchup#pos#set_cursor(l:new_pos)
 endfunction
 

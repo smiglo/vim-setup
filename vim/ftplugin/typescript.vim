@@ -1,21 +1,16 @@
-if exists("b:did_ftplugin")
-  finish
-endif
-let b:did_ftplugin = 1
+" Contents should be identical for javascript, typescript - not creating
+" symlinks to make it compatible for potential Windows users.
+function! s:DebugStringFun()
+    let l:debug_str = 'console.log("' . g:DebugstringPrefixStr()  . g:debugStringCounter . '");'
+    :return l:debug_str
+endfunc
 
-let s:cpo_save = &cpo
-set cpo-=C
+function! s:DebugVarFun(desc, var)
+    let l:debug_str = 'console.log(`' . a:desc . '`, ' . a:var . ')'
+    return l:debug_str
+endfunc
 
-compiler typescript
-setlocal commentstring=//\ %s
 
-" Set 'formatoptions' to break comment lines but not other lines,
-" " and insert the comment leader when hitting <CR> or using "o".
-setlocal formatoptions-=t formatoptions+=croql
-
-setlocal suffixesadd+=.ts,.tsx
-
-let b:undo_ftplugin = "setl fo< ofu< com< cms<"
-
-let &cpo = s:cpo_save
-unlet s:cpo_save
+command! -buffer -nargs=0 AddDebugString put=s:DebugStringFun()
+command! -buffer -nargs=1 AddDebugStringExpr
+            \ put=s:DebugVarFun(<args> . ': ', <args>)

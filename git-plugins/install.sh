@@ -69,9 +69,11 @@ INSTALL) # {{{
   fi # }}}
   if [[ -e .patches/$plugin ]]; then
     for p in $(command cd .patches/$plugin; find . -name \*.patch); do
-      [[ -z $dry ]] \
-        && patch $plugin/${p%.patch} <.patches/$plugin/$p \
-        || echo "patch $plugin/$p <.patches/$plugin/$p"
+      if [[ -z $dry ]]; then
+        patch $plugin/${p%.patch} <.patches/$plugin/$p || die "cannto apply patch $plugin/$p"
+      else
+        echo "patch $plugin/$p <.patches/$plugin/$p"
+      fi
     done
   fi ;; # }}}
 esac # }}}

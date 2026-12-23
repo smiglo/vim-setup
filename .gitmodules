@@ -24,8 +24,7 @@
 	url = https://github.com/vim-scripts/tagexplorer.vim.git
 [submodule "git-plugins/vim-markdown"]
 	path = git-plugins/vim-markdown
-	url = git@gitlab.com:to.masz.blasz.123-my/vim-markdown.git
-	# url = https://github.com/plasticboy/vim-markdown.git
+	url = https://github.com/plasticboy/vim-markdown.git
 [submodule "git-plugins/vim-signature"]
 	path = git-plugins/vim-signature
 	url = https://github.com/kshenoy/vim-signature.git
@@ -132,3 +131,6 @@
 [submodule "git-plugins/typescript-vim"]
 	path = git-plugins/typescript-vim
 	url = https://github.com/leafgarland/typescript-vim.git
+[submodule "git-plugins/nerdtree-git-plugin"]
+	path = git-plugins/nerdtree-git-plugin
+	url = https://github.com/Xuyuanp/nerdtree-git-plugin.git

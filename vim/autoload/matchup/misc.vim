@@ -1,4 +1,4 @@
-" vim match-up - matchit replacement and more
+" vim match-up - even better matching
 "
 " Maintainer: Andy Massimino
 " Email:      a@normed.space
@@ -14,6 +14,11 @@ if get(s:, 'reload_guard', 1)
     endfor
 
     call matchup#init()
+
+    if has('nvim-0.5.0')
+      silent! lua require('treesitter-matchup.third-party.reload')
+            \ .reload_module('treesitter-matchup')
+    endif
 
     unlet s:reload_guard
   endfunction

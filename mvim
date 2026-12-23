@@ -25,7 +25,7 @@ checkRemoteVim() { # {{{
 binary=$VIM_PATH
 if [[ -z $binary || ! -x "$binary" ]]; then
   echorm 2 "Binary vim ($binary) does not exist. Searching..."
-  if ${IS_MAC:-false}; then
+  if is-os mac; then
     list="~/Applications ~/Applications/vim /Applications /Applications/vim /Applications/Utilities /Applications/Utilities/vim"
     for i in $list; do
       [[ -d "$i/MacVim.app" ]] && binary="$i/MacVim.app/Contents/MacOS/Vim" && break

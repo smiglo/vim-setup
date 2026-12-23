@@ -1,4 +1,4 @@
-" vim match-up - matchit replacement and more
+" vim match-up - even better matching
 "
 " Maintainer: Andy Massimino
 " Email:      a@normed.space
@@ -7,7 +7,9 @@
 let s:save_cpo = &cpo
 set cpo&vim
 
-function! matchup#text_obj#delimited(is_inner, visual, type) " {{{1
+function! matchup#text_obj#delimited(is_inner, visual, type) abort " {{{1
+  let l:v_motion_force = matchup#motion_force()
+
   " get the current selection, move to the _start_ the of range
   if a:visual
     let l:selection = getpos("'<")[1:2] + getpos("'>")[1:2]
@@ -15,13 +17,14 @@ function! matchup#text_obj#delimited(is_inner, visual, type) " {{{1
   endif
 
   " motion forcing
-  let l:forced = a:visual ? '' : g:v_motion_force
+  let l:forced = a:visual ? '' : l:v_motion_force
 
   " determine if operator is able to act line-wise (i.e., for inner)
   let l:linewise_op = index(g:matchup_text_obj_linewise_operators,
         \ v:operator) >= 0
 
   if v:operator ==# 'g@'
+    let l:save_reg = v:register
     let l:spec = matchlist(g:matchup_text_obj_linewise_operators,
           \ '^g@\%(,\(.\+\)\)\?')
     if !empty(l:spec)
@@ -65,8 +68,10 @@ function! matchup#text_obj#delimited(is_inner, visual, type) " {{{1
         call feedkeys("\<c-\>\<c-n>\<esc>", 'n')
 
         " and undo the text vim enters if necessary
+        " vint: -ProhibitUnnecessaryDoubleQuote
         call feedkeys(":call matchup#text_obj#undo("
               \ .undotree().seq_cur.")\<cr>:\<c-c>", 'n')
+        " vint: +ProhibitUnnecessaryDoubleQuote
       endif
       return
     endif
@@ -93,9 +98,9 @@ function! matchup#text_obj#delimited(is_inner, visual, type) " {{{1
         " and fills registers with a space (from targets.vim)
         call matchup#pos#set_cursor(l:close)
         silent! execute "normal! i \<esc>v"
-      elseif !count('<>', v:operator)
-        call feedkeys(l:close.lnum.'gg', 'n')
-        call feedkeys(l:close.cnum.'|', 'n')
+      elseif stridx('<>', v:operator) < 0
+        let l:byte = line2byte(l:close.lnum) + l:close.cnum - 1
+        call feedkeys(l:byte.'go', 'n')
       endif
 
       return
@@ -120,6 +125,19 @@ function! matchup#text_obj#delimited(is_inner, visual, type) " {{{1
       let [l:l1, l:c1] = matchup#pos#next(l:l1, l:c1)[1:2]
       let l:sol = (l:c2 <= 1)
       let [l:l2, l:c2] = matchup#pos#prev(l:l2, l:c2)[1:2]
+
+      " make *i% more like *it for html
+      " don't include next <
+      if l:line_count < 2 && matchup#quirks#ishtmllike()
+            \ && !matchup#util#matchpref('classic_textobj', 0)
+            \ && l:close.match =~? '^/\w\+\s*>\=$'
+            \ && !(a:visual
+            \      && matchup#pos#equal([l:l1, l:c1], [l:l2, l:c2]))
+        let [l:l2, l:c2] = matchup#pos#prev(l:l2, l:c2)[1:2]
+        if l:open.match !~? '>$'
+          let [l:l1, l:c1] = matchup#pos#next(l:l1, l:c1)[1:2]
+        endif
+      endif
 
       " don't select only indent at close
       while matchup#util#in_indent(l:l2, l:c2)
@@ -151,7 +169,7 @@ function! matchup#text_obj#delimited(is_inner, visual, type) " {{{1
 
         " sometimes operate in visual line motion (re-purpose force)
         " cf src/normal.c:1824
-        if empty(g:v_motion_force)
+        if empty(l:v_motion_force)
               \ && l:c2 <= 1 && l:line_count > 1 && !l:inclusive
           let l:l2 -= 1
           if l:c1 <= 1 || matchup#util#in_indent(l:l1, l:c1-1)
@@ -187,17 +205,29 @@ function! matchup#text_obj#delimited(is_inner, visual, type) " {{{1
         if v:operator ==# 'c'
           call matchup#pos#set_cursor(l:l1, l:c1)
           silent! execute "normal! i \<esc>v"
-        elseif !count('<>', v:operator)
-          call feedkeys(l:l1.'gg', 'n')
-          call feedkeys(l:c1.'|', 'n')
+        elseif stridx('<>', v:operator) < 0
+          let l:byte = line2byte(l:l1) + l:c1 - 1
+          call feedkeys(l:byte.'go', 'n')
         endif
         return
       endif
     else
       let l:c2 += matchup#delim#end_offset(l:close)
 
+      " make *a% more like *at for html
+      " capture starting <
+      if matchup#quirks#ishtmllike()
+            \ && !matchup#util#matchpref('classic_textobj', 0)
+            \ && l:close.match =~? '^/\w\+\s*>\=$'
+        let l:c1 -= 1
+        if l:close.match !~? '>$'
+          let l:c2 += 1
+        endif
+      endif
+
       " special case for delete operator
       if !a:visual && v:operator ==# 'd'
+            \ && l:line_count > 1
             \ && strpart(getline(l:l2), l:c2) =~# '^\s*$'
             \ && strpart(getline(l:l2), 0, l:c1-1) =~# '^\s*$'
         let l:c1 = 1
@@ -241,6 +271,9 @@ function! matchup#text_obj#delimited(is_inner, visual, type) " {{{1
   call matchup#pos#set_cursor(l:l1, l:c1)
   normal! o
   call matchup#pos#set_cursor(l:l2, l:c2)
+  if exists('l:save_reg')
+    execute 'normal! "' . l:save_reg
+  endif
 endfunction
 
 function! matchup#text_obj#undo(seq)
@@ -250,7 +283,7 @@ function! matchup#text_obj#undo(seq)
 endfunction
 
 " }}}1
-function! matchup#text_obj#double_click() " {{{1
+function! matchup#text_obj#double_click() abort " {{{1
   let [l:open, l:close] = [{}, {}]
 
   call matchup#perf#timeout_start(0)
