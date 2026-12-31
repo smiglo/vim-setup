@@ -1,13 +1,12 @@
 *matchup.txt*    modern matching words
-*matchup* *match-up*
+*matchup* *match-up* *vim-matchup*
 
 Author: Andy Massimino <a@normed.space>
 Web: https://github.com/andymass/vim-matchup
 Script ID: 5624
-Version: 0.3.a
 License: MIT license {{{
 
-  Copyright (c) 2018 Andy Massimino
+  Copyright (c) 2017--2023 Andy Massimino
 
   Copyright (c) 2016 Karl Yngve Lervåg
 
@@ -40,6 +39,7 @@ CONTENTS                                                     *matchup-contents*
     Default mappings                            |matchup-default-mappings|
     Customizing mappings                        |matchup-custom-mappings|
     Features                                    |matchup-features|
+    Commands                                    |matchup-commands|
     Options                                     |matchup-options|
     File type options                           |matchup-file-types|
   FAQ                                           |matchup-faq|
@@ -92,34 +92,38 @@ Default mappings~
 For customization, see |matchup-custom-mappings|.
 
                                                          *matchup-%*
-%                       Go forwards to next matching word.  If at a close word,
-                        cycle back to the corresponding open word.
+%                       When on a recognized word, go forwards to its next
+                        matching word.  If at a close word, cycle back to the
+                        corresponding open word.  If the cursor is not on a
+                        word, seek forwards to one and then jump to its match.
                         This is an |inclusive| motion.
 
                                                          *matchup-N%*
-{count}%                If {count} is less than 6, go forwards {count} times.
+{count}%                If {count} is less than 7, go forwards {count} times.
                         Otherwise, go to {count} percentage in the file (|N%|).
                         See |g:matchup_motion_override_Npercent|.
 
                                                          *g%*
-g%                      Go backwards to [count]th previous matching word.  If
-                        at an open word, cycle around to the corresponding
-                        close word.
+g%                      When on a recognized word, go backwards to [count]th
+                        previous matching word.  If at an open word, cycle
+                        around to the corresponding close word.  If the cursor
+                        is not on a word, seek forwards to one and then jump
+                        to its match.
 
                                                          *[%*
-[%                      go to [count]th previous outer open word.  Allows
+[%                      Go to [count]th previous outer open word.  Allows
                         navigation to the start of blocks surrounding the
                         cursor. This is similar to vim's built-in |[(| and |[{|
                         and is an |exclusive| motion (|matchup-feat-exclusive|).
 
                                                          *]%*
-]%                      go to [count]th next outer close word.  Allows
+]%                      Go to [count]th next outer close word.  Allows
                         navigation to the end of blocks surrounding the
-                        cursor. This is similar to vim's built-in |](| and |]{|
+                        cursor. This is similar to vim's built-in |])| and |]}|
                         and is an |exclusive| motion (|matchup-feat-exclusive|).
 
                                                          *z%*
-z%                      go to inside [count]th nearest block.  This is an
+z%                      Go to inside [count]th nearest block.  This is an
                         |exclusive| motion when used with operators,
                         except it eats white-space.  For example, where `█` is
                         the cursor position, >
@@ -131,36 +135,36 @@ z%                      go to inside [count]th nearest block.  This is an
                         param1, param2)
 <
                                                          *v_a%* *a%*
-a%                      select an |any-block|.
+a%                      Select an |any-block|.
                         This closely matches vim's built-in |ab|.
 
                                                          *v_Na%* *Na%*
-{count}a%               select an |open-to-close-block|.
+{count}a%               Select an |open-to-close-block|.
                         When {count} is greater than 1, select the {count}th
                         surrounding open-to-close block.
 
                                                          *v_i%* *i%*
-i%                      select the inside of an |any-block|.
+i%                      Select the inside of an |any-block|.
                         This closely matches vim's built-in |ib|.
                         See also |matchup-feat-linewise|.
 
                                                          *v_Ni%* *Ni%*
-{count}i%               select the inside of an |open-to-close-block|.
+{count}i%               Select the inside of an |open-to-close-block|.
                         When {count} is greater than 1, select the inside of
                         the {count}th surrounding open-to-close block.
 
                                                          *ds%*
-{count}ds%              delete {count}th surrounding matching words.  This
+{count}ds%              Delete {count}th surrounding matching words.  This
                         only works for open and close words.
                         Requires |g:matchup_surround_enabled| = 1.
 
                                                          *cs%*
-{count}cs%              change {count}th surrounding matching words.  This
+{count}cs%              Change {count}th surrounding matching words.  This
                         only works for open and close words.  If vim-surround
                         is installed, you can type replacements according to
                         that plugin's rules.  Otherwise, match-up will give
-                        you the opportunity to type open and close
-                        replacements.
+                        you the opportunity to type a single character.  Some
+                        simple replacement pairs are supported.
                         Requires |g:matchup_surround_enabled| = 1.
 
 ------------------------------------------------------------------------------
@@ -184,13 +188,26 @@ the corresponding default left-hand side will not be mapped.
    [%          |<plug>(matchup-[%)|                        nx     motion
    ]%          |<plug>(matchup-]%)|                        nx     motion
    z%          |<plug>(matchup-z%)|                        nx     motion
-   a%          |<plug>(matchup-%)|                         x      text_obj
-   i%          |<plug>(matchup-%)|                         x      text_obj
+   (none)      |<plug>(matchup-Z%)|                        nx     motion
+   a%          |<plug>(matchup-a%)|                        x      text_obj
+   i%          |<plug>(matchup-i%)|                        x      text_obj
    ds%         |<plug>(matchup-ds%)|                       n      surround
    cs%         |<plug>(matchup-cs%)|                       n      surround
    (none)      |<plug>(matchup-hi-surround)|               n      matchparen
   -------------------------------------------------------------------------~
    Operator pending maps~
+  -------------------------------------------------------------------------~
+   %           |<plug>(matchup-%)|                         o      motion
+     ... And so on for g%, [%, ]%, z%, a%, i% ...
+
+Key: (n) normal, (x) visual, (o) operator-pending (|omap-info|).
+
+Note: Prior to vim 8.1.0648, in order to support motion forcing (see |o_v|, |o_V|,
+|o_CTRL-V|) for each operator-pending map, match-up made four maps corresponding
+to each motion type:
+
+  -------------------------------------------------------------------------~
+   Obsolete operator pending maps~
   -------------------------------------------------------------------------~
    %           |<plug>(matchup-o_)||<plug>(matchup-%)|       o      motion
    v%          |<plug>(matchup-o_v)||<plug>(matchup-%)|      o      motion
@@ -198,15 +215,10 @@ the corresponding default left-hand side will not be mapped.
    <c-v>%      |<plug>(matchup-o_<c-v>)||<plug>(matchup-%)|  o      motion
      ... And so on for g%, [%, ]%, z%, a%, i% ...
 
-Key: (n) normal, (x) visual, (o) operator-pending (|omap-info|).
-
-Note: In order to support motion forcing (see |o_v|, |o_V|, |o_CTRL-V|), for each
-operator-pending map, match-up makes four maps corresponding to each motion
-type.  This means, for example, `d2v%` will work (meaning delete 2 matches
-forward, exclusively), but `dv2%` will not work as you would expect (behavior
-is undefined).  Unfortunately, this is a limitation of vim's operator-pending
-mapping capabilities and if a change is made to vim, match-up will modified
-to simplify these mappings.
+This meant, for example, `d2v%` would work (meaning delete 2 matches forward,
+exclusively), but `dv2%` would not work as you would expect (the behavior is
+undefined).  After vim version 8.1.0648, this limitation of operator-pending
+mapping was lifted and match-up is able to use simplified mappings.
 
 ------------------------------------------------------------------------------
 Features~
@@ -258,6 +270,23 @@ directives.
 See |matchup-feat-exclusive| and |matchup-feat-linewise| for some examples and
 important special cases.
 
+                                                      *matchup-treesitter*
+Tree-sitter integration~
+Note: Currently this feature is possible in Neovim only. Only the latest
+stable version of Neovim is supported.
+
+match-up has support for language syntax provided by tree-sitter. The list
+of supported languages is available here.
+
+
+This feature is automatically enabled if you are using Neovim. And does not
+require other plugins to work.
+
+
+The treesitter related configuration options share the prefix
+`g:matchup_treesitter`. You can check them on `:h g:matchup_treesitter_enabled`
+
+------------------------------------------------------------------------------
 Highlighting matches~
 
 To disable match highlighting at |startup|, use >
@@ -281,10 +310,11 @@ make sure not to leave stale matches around.
 
 Display matches off screen~
 
-If a open or close which would have been highlighted is on a line positioned
-outside the current window, the match is shown in the status line.  If both
-the open and close match are off-screen, the close match is preferred.
-See |g:matchup_matchparen_status_offscreen|.
+If an open or close match which would have been highlighted is on a line
+positioned outside of the current window, the match is shown in the status
+line (the default).  If both the open and close match are off-screen, the
+close match is preferred.
+See |g:matchup_matchparen_offscreen| for configuration.
 
                                                   *<plug>(matchup-hi-surround)*
 Highlight surrounding~
@@ -335,7 +365,7 @@ pressing `d]%` will produce (cursor on the `e`) >
 
   if endif
 <
-To include the close word, use either `dv]%` or `vd]%`.  This is also
+To include the close word, use either `dv]%` or `v]%d`.  This is also
 compatible with vim's `dv])` and `dv]}`.
 
 Operators over backward exclusive motions will instead exclude the position
@@ -360,7 +390,7 @@ leave behind nothing. >
 
      )
 <
-To operate character-wise in this situation, use `dv%` or `vd%`.  This is vim
+To operate character-wise in this situation, use `dv%` or `v%d`.  This is vim
 compatible with the built-in `d%` on items in 'matchpairs'.
 
                                                         *matchup-feat-linewise*
@@ -394,7 +424,8 @@ following rules apply:
    particular, `di%` involving a `(`...`)` block will not be subject to
    these special rules.
 
-To prevent this behavior for a particular sequence `dvi%` or `vdi%`.
+To prevent this behavior for a particular operation, use `vi%d`.  Note that
+special cases involving indentation still apply (like with |i)| etc).
 
 To disable this entirely, remove the operator from the following variable, >
 
@@ -412,6 +443,40 @@ A second special case involves `da%`.  In this example, >
 <
 pressing `da%` will delete all four lines and leave no white-space.  This is
 compatible with vim's `da(`, `dab`, etc.
+
+------------------------------------------------------------------------------
+Commands~
+                                                             *matchup-commands*
+
+                                          *:NoMatchParen* *matchup-:NoMatchParen*
+:NoMatchParen       Disable matching after the plugin was loaded.
+                                          *:DoMatchParen* *matchup-:DoMatchParen*
+:DoMatchParen       Enable matching again.
+
+                                          *:MatchupShowTimes*
+:MatchupShowTimes   Display performance data, useful for debugging slow
+                    matching.  Shows last, average, and maximum times.
+                                          *:MatchupClearTimes*
+:MatchupClearTimes  Reset performance counters to zero.
+
+                                          *:MatchupWhereAmI*
+:MatchupWhereAmI?   Echos your position in code by finding successive matching
+                    words, like doing `[%` repeatedly.  Example:
+>
+  1310 do_pending_operator( … { ⯈ if ((finish_op || VIsual_active) && oap- … {
+<
+                    Running this command twice in the same position will give
+                    more verbose output.
+
+:MatchupWhereAmI??  Be more verbose about your position in code by displaying
+                    several lines.  Example:
+>
+  1310 do_pending_operator(cmdarg_T *cap, int old_col, int gui_yank) … {
+  1349     if ((finish_op || VIsual_active) && oap->op_type != OP_NOP) … {
+<
+                                          *:MatchupReload*
+:MatchupReload      Reload the plugin, mostly for debugging.  Note that
+                    this does not reload 'matchpairs' or `b:match_word`.
 
 ------------------------------------------------------------------------------
 Options~
@@ -460,13 +525,94 @@ Options~
 <
   Default: 0 (matching enabled within strings and comments)
 
+*g:matchup_delim_nomids*
+
+  If set to 1, middle words (like `return`) are not matched to start and
+  end words for higlighting and motions. >
+
+  let g:matchup_delim_noskips = 0
+<
+  Default: 0
+
 *g:matchup_delim_start_plaintext*
 
   When enabled (the default), the plugin will be loaded for all buffers,
   including ones without a file type set.  This allows matching to be done in
-  new buffers and plain text files but adds a small start-up cost to vim.
+  new buffers and plain text files but adds a small start-up cost to vim. >
+
+  let g:matchup_delim_start_plaintext = 0
+<
 
   Default: 1
+
+*g:matchup_treesitter_enabled*
+
+  When enabled (the default on Neovim), the plugin will use the builtin
+  |treesitter| interface to compute matches. >
+
+  let g:matchup_treesitter_enabled = v:true
+<
+
+  Default: v:true
+
+  Note: expects either |v:true| or |v:false|.
+
+*g:matchup_treesitter_disabled*
+
+  List of treesitter languages (not filetypes, see |treesitter-language|) for
+  which the treesitter engine will be disabled >
+
+  let g:matchup_treesitter_disabled = []
+<
+
+  Default: []
+
+*g:matchup_treesitter_include_match_words*
+
+  Additionally include traditional vim regex matches for symbols. For example,
+  highlights `/* */` comments in C++ which are not supported in tree-sitter
+  matching. >
+
+  let g:matchup_treesitter_include_match_words = v:false
+<
+
+  Default: v:false
+
+  Note: expects either |v:true| or |v:false|.
+
+*g:matchup_treesitter_disable_virtual_text*
+
+  Do not use virtual text to highlight the virtual end of a block, for
+  languages without explicit end markers (e.g., Python). >
+
+  let g:matchup_treesitter_disable_virtual_text = v:true
+<
+
+  Default: v:true
+
+  Note: expects either |v:true| or |v:false|.
+
+*g:matchup_treesitter_enable_quotes*
+
+  Include quotes as possible matches. >
+
+  let g:matchup_treesitter_enable_quotes = v:true
+<
+
+  Default: v:true
+
+  Note: expects either |v:true| or |v:false|.
+
+*g:matchup_treesitter_stopline*
+
+  The number of lines to parse using treesitter in either direction while
+  highlighting matches, using motions and textobjects. Set this
+  conservatively since high values may cause performance issues. >
+
+  let g:matchup_treesitter_stopline = 400
+<
+
+  Default: 400
 
 Variables~
 
@@ -556,25 +702,65 @@ Module matchparen~
 
   Default: 0
 
-*g:matchup_matchparen_status_offscreen*
+*g:matchup_matchparen_offscreen*
 
-  Whether to replace the |statusline| for off-screen matches.
+  Dictionary controlling the behavior with off-screen matches.  If empty, this
+  feature is disabled.  Else, it should contain the following optional keys:
 
-  If a match is off of the screen, the line belonging to that match will be
-  displayed syntax-highlighted in the status line along with the line number
-  (if line numbers are enabled).  If the match is above the screen border, an
-  additional Δ symbol will be shown to indicate that the matching line is
-  really above the cursor line.
+  method~
+    Sets the method to use to show off-screen matches.
+    Possible values are:
 
-  Default: 1
+    `'status'` (default): Replace the |status-line| for off-screen matches.
 
-*g:matchup_matchparen_scrolloff*
+    If a match is off of the screen, the line belonging to that match will be
+    displayed syntax-highlighted in the status line along with the line number
+    (if line numbers are enabled).  If the match is above the screen border,
+    an additional Δ symbol will be shown to indicate that the matching line is
+    really above the cursor line.
 
-  When enabled, off-screen matches will not be shown in the statusline
-  while the cursor is at the screen edge (respects the value of 'scrolloff').
-  This is intended to prevent flickering while scrolling with j and k.
+    `'status_manual'`: Compute the string which would be displayed in the
+    status-line or popup, but do not display it.  The function
+    `MatchupStatusOffscreen()` can be used to get the text.
 
-  Default: 0
+    `'popup'`: Use a popup window (requires at least vim 8.1.1406) or
+    a floating window (in Neovim) to show the off-screen match.
+
+  scrolloff~
+    When enabled, off-screen matches will not be shown in the statusline while
+    the cursor is at the screen edge (respects the value of 'scrolloff').
+    This is intended to prevent flickering while scrolling with j and k.
+
+    Default: 0
+
+  fullwidth~
+    For popup method: make the floating or popup window as wide as the
+    current window.
+
+    Default: 0
+
+  highlight~
+    For popup method on vim only: set to a highlight group to override the
+    colors in the popup window.  The default is to use *hl-Pmenu*.  Example:
+>
+      highlight! OffscreenPopup guibg=red guifg=blue
+      let g:matchup_matchparen_offscreen
+          \ = {'method': 'popup', 'highlight': 'OffscreenPopup'}
+<
+  syntax_hl~
+    For popup method on vim only: syntax highlight the code in the popup.
+    May have performance implications.
+
+    Default: 0
+
+  border~
+    For floating window on Neovim only: set to add a border.  If the value
+    is the integer 1, default borders are enabled.  A list or string can
+    be specified as described in |nvim_open_win()|.
+
+    Default: 0
+
+  Default: `{'method': 'status'}`
 
 *g:matchup_matchparen_stopline*
 
@@ -606,17 +792,49 @@ Module matchparen~
   Default: 0 (disabled)
 
 Note: this feature is only available if your vim version has |timers| and
-the function |timer_pause|, version 7.4.2180 and after.  For neovim, this
-will only work in nvim-0.2.1 and after.
+the function |timer_pause|, version 7.4.2180 and after.
 
 *g:matchup_matchparen_deferred_show_delay*
-*g:matchup_matchparen_deferred_hide_delay*
 
-  Adjust delays in milliseconds for deferred highlighting.
+  Delay, in milliseconds, between when the cursor moves and when we start
+  checking if the cursor is on a match.  Applies to both making highlights and
+  clearing them for deferred highlighting.
+
   Note: these delays cannot be changed dynamically and should be configured
   before the plugin loads (e.g., in your vimrc).
 
-  Defaults: 50, 700
+  Default: 50
+
+*g:matchup_matchparen_deferred_hide_delay*
+
+  If the cursor has not stopped moving, assume highlight is stale after this
+  many milliseconds.  Stale highlights are hidden.
+
+  Note: this option cannot be changed dynamically.
+
+  Default: 700
+
+*g:matchup_matchparen_deferred_fade_time*         *matchup-fading*
+
+  When set to {time} in milliseconds, the deferred highlighting behavior
+  is changed in two ways:
+    1. Highlighting of matches is preserved for at least {time} even when
+       the cursor is moved away.
+    2. If the cursor stays on the same match for longer than {time},
+       highlighting is cleared.
+  The effect is that highlighting occurs momentarily and then disappears,
+  regardless of where the cursor is.  It is possible that fading takes
+  longer than {time}, if vim is busy doing other things.
+
+  This value should be greater than the deferred show delay.
+  Note: this option cannot be changed dynamically.
+
+  Example: >
+
+    let g:matchup_matchparen_deferred = 1
+    let g:matchup_matchparen_deferred_fade_time = 450
+<
+  Default: 0 (fading disabled)
 
 *g:matchup_matchparen_pumvisible*
 
@@ -660,18 +878,41 @@ will only work in nvim-0.2.1 and after.
 <
   Default: 0
 
+*g:matchup_matchparen_end_sign*
+
+  (Neovim only) Configure the virtual symbol shown for closeless matches in languages like
+  C++ and python.
+
+      if (true)
+        cout << "";
+      else
+        cout << ""; ◀ if
+
+  Default: ◀
+
+*MatchupVirtualText*
+
+  (Neovim only) You can also configure the color and style of the virtual text.
+
+      :hi MatchupVirtualText ctermbg=blue guibg=lightblue gui=italic
+
 Module motion~
 
 *g:matchup_motion_override_Npercent*
 
   In vim, {count}% goes to the {count} percentage in the file (see |N%|).
   match-up overrides this motion for small {count} (by default, anything less
-  than 7).  For example, to allow {count}% for {count} up to 11, >
+  than 7).  For example, to allow {count}% for {count} less than 12, >
     let g:matchup_motion_override_Npercent = 11
 <
   To disable this feature, and restore vim's default {count}%, >
     let g:matchup_motion_override_Npercent = 0
 <
+  To always enable this feature, use any value greater than 99 >
+    let g:matchup_motion_override_Npercent = 100
+<
+  Default: 6
+
 *g:matchup_motion_cursor_end*
 
   If enabled, cursor will land on the end of mid and close words while
@@ -767,9 +1008,20 @@ HTML
 
   Default: 0
 
+*g:matchup_matchpref.html.tagnameonly*
+
+  When set to 1, only the tag name will be highlighted, not the rest of the
+  tag, e.g., the "a" in >
+
+  <a href="http://example.com">Link</a>
+<
+  This works for xml, html, and some other html-based types.
+
+  Default: 0
+
 Customization~
 
-*g:matchup_hotfix_{&filetype}*                                   *matchup-hotfix*
+*g:matchup_hotfix[&filetype]*                                    *matchup-hotfix*
 
   For each file type, this option can be set to the string name of a function
   which will be called when loading files, prior to checking |b:match_words|
@@ -779,7 +1031,7 @@ Customization~
     function! VimHotfix()
       " customization
     endfunction
-    let g:matchup_hotfix_vim = 'VimHotfix'
+    let g:matchup_hotfix['vim'] = 'VimHotfix'
 
 *b:matchup_hotfix*
 
@@ -793,6 +1045,12 @@ Customization~
   with the literal string `after`.  When placed in an autocommand or in the file
   `after/ftplugin/{&filetype}.vim`, it can be used to customize the matching
   regular expressions for a particular file type.
+
+*matchup#util#append_match_words*                                 *matchup-append*
+>
+  call matchup#util#append_match_words(str)
+<
+  Adds a set of patterns to |b:match_words|, adding a comma if necessary.
 
 ==============================================================================
 FAQ                                                               *matchup-faq*
@@ -843,7 +1101,7 @@ Q Why is there a weird entry on the status line?
 A This is a feature which helps you see matches that are outside of the
   vim screen, similar to some IDEs.  If you wish to disable it, use >
 
-  let g:matchup_matchparen_status_offscreen = 0
+  let g:matchup_matchparen_offscreen = {}
 <
 Q Matching does not work when lines are too far apart.
 

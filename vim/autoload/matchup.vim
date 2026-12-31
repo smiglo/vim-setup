@@ -1,13 +1,15 @@
-" vim match-up - matchit replacement and more
+" vim match-up - even better matching
 "
 " Maintainer: Andy Massimino
 " Email:      a@normed.space
 "
 
+scriptencoding utf-8
+
 let s:save_cpo = &cpo
 set cpo&vim
 
-function! matchup#init()
+function! matchup#init() abort
   call matchup#perf#tic('loading')
 
   call s:init_options()
@@ -19,50 +21,75 @@ endfunction
 
 function! s:init_options()
   call s:init_option('matchup_matchparen_enabled',
-    \ !(&t_Co < 8 && !has('gui_running')))
-  call s:init_option('matchup_matchparen_status_offscreen', 1)
-  call s:init_option('matchup_matchparen_status_offscreen_manual', 0)
-  call s:init_option('matchup_matchparen_scrolloff', 0)
+        \ !(&t_Co < 8 && !has('gui_running')))
+  let l:offs = {'method': 'status'}
+  if !get(g:, 'matchup_matchparen_status_offscreen', 1)
+    let l:offs = {}
+  endif
+  if get(g:, 'matchup_matchparen_status_offscreen_manual', 0)
+    let l:offs.method = 'status_manual'
+  endif
+  if exists('g:matchup_matchparen_scrolloff')
+    let l:offs.scrolloff = g:matchup_matchparen_scrolloff
+  endif
+  call s:init_option('matchup_matchparen_offscreen', l:offs)
   call s:init_option('matchup_matchparen_singleton', 0)
   call s:init_option('matchup_matchparen_deferred', 0)
   call s:init_option('matchup_matchparen_deferred_show_delay', 50)
   call s:init_option('matchup_matchparen_deferred_hide_delay', 700)
+  call s:init_option('matchup_matchparen_deferred_fade_time', 0)
   call s:init_option('matchup_matchparen_stopline', 400)
   call s:init_option('matchup_matchparen_pumvisible', 1)
   call s:init_option('matchup_matchparen_nomode', '')
   call s:init_option('matchup_matchparen_hi_surround_always', 0)
   call s:init_option('matchup_matchparen_hi_background', 0)
+  call s:init_option('matchup_matchparen_start_sign', '▶')
+  call s:init_option('matchup_matchparen_end_sign', '◀')
 
   call s:init_option('matchup_matchparen_timeout',
-    \ get(g:, 'matchparen_timeout', 300))
+        \ get(g:, 'matchparen_timeout', 300))
   call s:init_option('matchup_matchparen_insert_timeout',
-    \ get(g:, 'matchparen_insert_timeout', 60))
+        \ get(g:, 'matchparen_insert_timeout', 60))
 
   call s:init_option('matchup_delim_count_fail', 0)
   call s:init_option('matchup_delim_count_max', 8)
   call s:init_option('matchup_delim_start_plaintext', 1)
   call s:init_option('matchup_delim_noskips', 0)
+  call s:init_option('matchup_delim_nomids', 0)
 
   call s:init_option('matchup_motion_enabled', 1)
   call s:init_option('matchup_motion_cursor_end', 1)
   call s:init_option('matchup_motion_override_Npercent', 6)
+  call s:init_option('matchup_motion_keepjumps', 0)
 
   call s:init_option('matchup_text_obj_enabled', 1)
   call s:init_option('matchup_text_obj_linewise_operators', ['d', 'y'])
 
   call s:init_option('matchup_transmute_enabled', 0)
+  call s:init_option('matchup_transmute_breakundo', 0)
 
   call s:init_option('matchup_mouse_enabled', 1)
 
   call s:init_option('matchup_surround_enabled', 0)
 
+  call s:init_option('matchup_where_enabled', 1)
+  call s:init_option('matchup_where_separator', '')
+
   call s:init_option('matchup_matchpref', {})
+
+  if has('nvim')
+    call s:init_option('matchup_treesitter_enabled', has('nvim-0.11.2') ? v:true : v:false)
+    call s:init_option('matchup_treesitter_disabled', [])
+    call s:init_option('matchup_treesitter_include_match_words', v:false)
+    call s:init_option('matchup_treesitter_enable_quotes', v:true)
+    call s:init_option('matchup_treesitter_disable_virtual_text', v:false)
+    call s:init_option('matchup_treesitter_stopline', 400)
+  endif
 endfunction
 
 function! s:init_option(option, default)
-  let l:option = 'g:' . a:option
-  if !exists(l:option)
-    let {l:option} = a:default
+  if !has_key(g:, a:option)
+    let g:[a:option] = a:default
   endif
 endfunction
 
@@ -80,14 +107,75 @@ function! s:init_modules()
   call s:text_obj_init_module()
   call s:misc_init_module()
   call s:surround_init_module()
+  call s:where_init_module()
+  call s:treesitter_init_module()
 endfunction
+
+function! s:init_oldstyle_ops() " {{{1
+  if get(g:, 'matchup_motion_enabled', 0)
+        \ || get(g:, 'matchup_text_obj_enabled', 0)
+    for l:opforce in ['', 'v', 'V', '<c-v>']
+      call s:map('onore', '<expr> <plug>(matchup-o_'.l:opforce.')',
+            \ '<sid>force('''.l:opforce.''')')
+    endfor
+  endif
+
+  if get(g:, 'matchup_motion_enabled', 0)
+    for l:opforce in ['', 'v', 'V', '<c-v>']
+      call s:map('o', l:opforce.'%',
+            \ '<plug>(matchup-o_'.l:opforce.')<plug>(matchup-%)')
+      call s:map('o', l:opforce.'g%',
+            \ '<plug>(matchup-o_'.l:opforce.')<plug>(matchup-g%)')
+      call s:map('o', l:opforce.']%',
+            \ '<plug>(matchup-o_'.l:opforce.')<plug>(matchup-]%)')
+      call s:map('o', l:opforce.'[%',
+            \ '<plug>(matchup-o_'.l:opforce.')<plug>(matchup-[%)')
+      call s:map('o', l:opforce.'z%',
+            \ '<plug>(matchup-o_'.l:opforce.')<plug>(matchup-z%)')
+    endfor
+  endif
+
+  if get(g:, 'matchup_text_obj_enabled', 0)
+    for l:opforce in ['', 'v', 'V', '<c-v>']
+      call s:map('o', l:opforce.'i%',
+            \ '<plug>(matchup-o_'.l:opforce.')<plug>(matchup-i%)')
+      call s:map('o', l:opforce.'a%',
+            \ '<plug>(matchup-o_'.l:opforce.')<plug>(matchup-a%)')
+    endfor
+  endif
+endfunction
+
+function! s:make_oldstyle_omaps(lhs, rhs)
+  if !s:old_style_ops
+    return 0
+  endif
+  for l:opforce in ['', 'v', 'V', '<c-v>']
+    silent! execute 'omap' l:opforce.a:lhs
+          \ '<plug>(matchup-o_'.l:opforce.')<plug>(matchup-'.a:rhs.')'
+  endfor
+  return 1
+endfunction
+
+let s:old_style_ops = !(has('patch-8.1.0648') || has('nvim-0.5.0'))
 
 let g:v_motion_force = ''
 function! s:force(wise)
   let g:v_motion_force = a:wise
-  " let g:v_operator = v:operator
   return ''
 endfunction
+
+function! matchup#motion_force() abort
+  if !s:old_style_ops
+    let l:mode = mode(1)
+    let g:v_motion_force = len(l:mode) >= 3
+          \ && l:mode[0:1] ==# 'no' ? l:mode[2] : ''
+  endif
+  return g:v_motion_force
+endfunction
+
+" }}}1
+
+let s:ignore_key = len(expand("\<ignore>")) > 0 ? '<ignore>' : ''
 
 function! s:init_default_mappings()
   if !get(g:,'matchup_mappings_enabled', 1) | return | endif
@@ -99,10 +187,16 @@ function! s:init_default_mappings()
     endif
   endfunction
 
-  for l:opforce in ['', 'v', 'V', '<c-v>']
-    call s:map('onore', '<expr> <plug>(matchup-o_'.l:opforce.')',
-          \ '<sid>force('''.l:opforce.''')')
-  endfor
+  function! s:omap(mode, lhs, rhs, ...)  " issues/199
+    if !hasmapto(a:rhs, a:mode)
+          \ && ((a:0 > 0) || (maparg(a:lhs, a:mode) ==# ''))
+      silent execute a:mode . 'map <silent> ' a:lhs s:ignore_key . a:rhs
+    endif
+  endfunction
+
+  if s:old_style_ops
+    call s:init_oldstyle_ops()
+  endif
 
   " these won't conflict since matchit should not be loaded at this point
   if get(g:, 'matchup_motion_enabled', 0)
@@ -121,18 +215,13 @@ function! s:init_default_mappings()
     call s:map('n', 'z%', '<plug>(matchup-z%)')
     call s:map('x', 'z%', '<plug>(matchup-z%)')
 
-    for l:opforce in ['', 'v', 'V', '<c-v>']
-      call s:map('o', l:opforce.'%',
-            \ '<plug>(matchup-o_'.l:opforce.')<plug>(matchup-%)')
-      call s:map('o', l:opforce.'g%',
-            \ '<plug>(matchup-o_'.l:opforce.')<plug>(matchup-g%)')
-      call s:map('o', l:opforce.']%',
-            \ '<plug>(matchup-o_'.l:opforce.')<plug>(matchup-]%)')
-      call s:map('o', l:opforce.'[%',
-            \ '<plug>(matchup-o_'.l:opforce.')<plug>(matchup-[%)')
-      call s:map('o', l:opforce.'z%',
-            \ '<plug>(matchup-o_'.l:opforce.')<plug>(matchup-z%)')
-    endfor
+    if !s:old_style_ops
+      call s:omap('o', '%', '<plug>(matchup-%)')
+      call s:omap('o', 'g%', '<plug>(matchup-g%)')
+      call s:map('o', ']%', '<plug>(matchup-]%)')
+      call s:map('o', '[%', '<plug>(matchup-[%)')
+      call s:map('o', 'z%', '<plug>(matchup-z%)')
+    endif
 
     call s:map('i', '<c-g>%', '<plug>(matchup-c_g%)')
   endif
@@ -140,12 +229,11 @@ function! s:init_default_mappings()
   if get(g:, 'matchup_text_obj_enabled', 0)
     call s:map('x', 'i%', '<plug>(matchup-i%)')
     call s:map('x', 'a%', '<plug>(matchup-a%)')
-    for l:opforce in ['', 'v', 'V', '<c-v>']
-      call s:map('o', l:opforce.'i%',
-            \ '<plug>(matchup-o_'.l:opforce.')<plug>(matchup-i%)')
-      call s:map('o', l:opforce.'a%',
-            \ '<plug>(matchup-o_'.l:opforce.')<plug>(matchup-a%)')
-    endfor
+
+    if !s:old_style_ops
+      call s:map('o', 'i%', '<plug>(matchup-i%)')
+      call s:map('o', 'a%', '<plug>(matchup-a%)')
+    endif
   endif
 
   if get(g:, 'matchup_mouse_enabled', 1)
@@ -170,10 +258,17 @@ function! s:motion_init_module() " {{{1
         \ empty(g:v_motion_force) ? 'v' : g:v_motion_force
 
   " the basic motions % and g%
-  nnoremap <silent> <plug>(matchup-%)
-        \ :<c-u>call matchup#motion#find_matching_pair(0, 1)<cr>
-  nnoremap <silent> <plug>(matchup-g%)
-        \ :<c-u>call matchup#motion#find_matching_pair(0, 0)<cr>
+  if has('patch-8.2.1978') || has('nvim')
+    nnoremap <silent> <plug>(matchup-%)
+	  \ <cmd>call matchup#motion#find_matching_pair(0, 1)<cr>
+    nnoremap <silent> <plug>(matchup-g%)
+	  \ <cmd>call matchup#motion#find_matching_pair(0, 0)<cr>
+  else
+    nnoremap <silent> <plug>(matchup-%)
+	  \ :<c-u>call matchup#motion#find_matching_pair(0, 1)<cr>
+    nnoremap <silent> <plug>(matchup-g%)
+	  \ :<c-u>call matchup#motion#find_matching_pair(0, 0)<cr>
+  endif
 
   " visual and operator-pending
   xnoremap <silent> <sid>(matchup-%)
@@ -189,10 +284,17 @@ function! s:motion_init_module() " {{{1
         \ :<c-u>call matchup#motion#op('g%')<cr>
 
   " ]% and [%
-  nnoremap <silent> <plug>(matchup-]%)
-        \ :<c-u>call matchup#motion#find_unmatched(0, 1)<cr>
-  nnoremap <silent> <plug>(matchup-[%)
-        \ :<c-u>call matchup#motion#find_unmatched(0, 0)<cr>
+  if has('patch-8.2.1978') || has('nvim')
+    nnoremap <silent> <plug>(matchup-]%)
+	  \ <cmd>call matchup#motion#find_unmatched(0, 1)<cr>
+    nnoremap <silent> <plug>(matchup-[%)
+	  \ <cmd>call matchup#motion#find_unmatched(0, 0)<cr>
+  else
+    nnoremap <silent> <plug>(matchup-]%)
+	  \ :<c-u>call matchup#motion#find_unmatched(0, 1)<cr>
+    nnoremap <silent> <plug>(matchup-[%)
+	  \ :<c-u>call matchup#motion#find_unmatched(0, 0)<cr>
+  endif
 
   xnoremap <silent> <sid>(matchup-]%)
         \ :<c-u>call matchup#motion#find_unmatched(1, 1)<cr>
@@ -206,14 +308,34 @@ function! s:motion_init_module() " {{{1
         \ :<c-u>call matchup#motion#op('[%')<cr>
 
   " jump inside z%
-  nnoremap <silent> <plug>(matchup-z%)
-        \ :<c-u>call matchup#motion#jump_inside(0)<cr>
+  if has('patch-8.2.1978') || has('nvim')
+    nnoremap <silent> <plug>(matchup-z%)
+	  \ <cmd>call matchup#motion#jump_inside(0)<cr>
+  else
+    nnoremap <silent> <plug>(matchup-z%)
+	  \ :<c-u>call matchup#motion#jump_inside(0)<cr>
+  endif
 
   xnoremap <silent> <sid>(matchup-z%)
         \ :<c-u>call matchup#motion#jump_inside(1)<cr>
   xmap     <silent> <plug>(matchup-z%) <sid>(matchup-z%)
   onoremap <silent> <plug>(matchup-z%)
         \ :<c-u>call matchup#motion#op('z%')<cr>
+
+  " 'opposite' of z%
+  if has('patch-8.2.1978') || has('nvim')
+    nnoremap <silent> <plug>(matchup-Z%)
+	  \ <cmd>call matchup#motion#jump_inside_prev(0)<cr>
+  else
+    nnoremap <silent> <plug>(matchup-Z%)
+	  \ :<c-u>call matchup#motion#jump_inside_prev(0)<cr>
+  endif
+
+  xnoremap <silent> <sid>(matchup-Z%)
+        \ :<c-u>call matchup#motion#jump_inside_prev(1)<cr>
+  xmap     <silent> <plug>(matchup-Z%) <sid>(matchup-Z%)
+  onoremap <silent> <plug>(matchup-Z%)
+        \ :<c-u>call matchup#motion#op('Z%')<cr>
 
   inoremap <silent> <plug>(matchup-c_g%)
         \ <c-\><c-o>:call matchup#motion#insert_mode()<cr>
@@ -227,7 +349,7 @@ function! s:snr()
 endfunction
 let s:sid = printf("\<SNR>%d_", s:snr())
 
-function! matchup#motion_sid()
+function! matchup#motion_sid() abort
   return s:sid
 endfunction
 
@@ -283,8 +405,48 @@ function! s:surround_init_module() " {{{1
 endfunction
 
 " }}}1
+function! s:where_init_module() " {{{1
+  if !g:matchup_where_enabled | return | endif
+
+  command! -nargs=? -bang MatchupWhereAmI
+        \ call matchup#where#print('<bang>' . <q-args>)
+endfunction
+
+" }}}1
+function! s:treesitter_init_module() " {{{1
+  if !matchup#loader#_treesitter_may_be_supported()
+    return
+  endif
+
+  lua <<LUA
+  vim.api.nvim_create_autocmd({'FileType'}, {
+    pattern = {'query'},
+    group = vim.api.nvim_create_augroup('matchup_filetype_query', {
+      clear = true
+    }),
+    callback = function(ftevent)
+      vim.api.nvim_create_autocmd({'BufWritePost'}, {
+        buffer = ftevent.buf,
+        group = vim.api.nvim_create_augroup('MatchupTreesitter', {
+          clear = true
+        }),
+        callback = function(bwpevent)
+          local _, _, query_lang = string.find(bwpevent.file, "([^/]*)/matchup.scm$")
+          if query_lang then
+            vim.treesitter.query.get:clear(
+              query_lang,
+              "matchup"
+            )
+          end
+        end
+      })
+    end
+  })
+LUA
+endfunction
+
+"}}}1
 
 let &cpo = s:save_cpo
 
 " vim: fdm=marker sw=2
-

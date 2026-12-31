@@ -33,28 +33,42 @@ endfunction
 " mappings to not break non-targets visual mappings
 " and for operator pending mode as well if possible to speed up plugin loading
 " time
-function! targets#e(modifier, original)
-    let mode = mode(1)
-    if mode ==? 'v' " visual mode, from xnoremap
-        let prefix = "call targets#x('"
-    elseif mode ==# 'no' " operator pending, from onoremap
-        let prefix = "call targets#o('"
-    else
+function! targets#e(mapmode, modifier, original)
+    " abort in block mode, to not break v_b_I and v_b_A
+    if mode() !~# "[nvV]"
         return a:original
     endif
 
-    let char1 = nr2char(getchar())
-    let [trigger, which, chars] = [char1, 'c', char1]
-    for i in range(2)
-        if g:targets_nl[i] ==# trigger
-            " trigger was which, get another char for trigger
-            let char2 = nr2char(getchar())
-            let [trigger, which, chars] = [char2, 'nl'[i], chars . char2]
+    let [nKeys, lKeys] = g:targets_nl
+
+    let pending = ''
+    while 1
+        let pending .= s:getKeyAsStr()
+
+        if pending ==# nKeys
+            let which = 'n'
+            let trigger = s:getKeyAsStr()
+            let typed = a:original . pending . trigger
             break
         endif
-    endfor
 
-    let typed = a:original . chars
+        if pending ==# lKeys
+            let which = 'l'
+            let trigger = s:getKeyAsStr()
+            let typed = a:original . pending . trigger
+            break
+        endif
+
+        if s:hasPrefix(nKeys, pending) || s:hasPrefix(lKeys, pending)
+            continue
+        endif
+
+        let which = 'c'
+        let trigger = pending
+        let typed = a:original . pending
+        break
+    endwhile
+
     if empty(s:getFactories(trigger))
         return typed
     endif
@@ -62,14 +76,28 @@ function! targets#e(modifier, original)
     let trigger = substitute(trigger, "'", "''", "g")
     let typed = substitute(typed, "'", "''", "g")
 
-    let s:call = prefix . trigger . which . a:modifier . "', '" . typed . "', " . v:count1 . ")"
+    let s:call = "call targets#" . a:mapmode . "('" . trigger . which . a:modifier . "', '" . typed . "', " . v:count1 . ")"
     " indirectly (but silently) call targets#do below
     return "@(targets)"
 endfunction
 
+function! s:getKeyAsStr()
+    " getchar returns an int for a regular character, and a string for a special
+    " key (such as "\<Left>").
+    let getcharOutput = getchar()
+    if type(getcharOutput) == type(0)
+        return nr2char(getcharOutput)
+    endif
+    return getcharOutput
+endfunction
+
+function! s:hasPrefix(str, prefix)
+    return a:str[:len(a:prefix)-1] ==# a:prefix
+endfunction
+
 " gets called via the @(targets) mapping from above
 function! targets#do()
-    exe s:call
+    execute s:call
 endfunction
 
 " 'x' is for visual (as in :xnoremap, not in select mode)
@@ -107,15 +135,6 @@ function! s:initX(trigger)
     call s:init()
 
     let visualTarget = targets#target#fromVisualSelection(s:selection)
-
-    " reselect, save mode and go back to normal mode
-    normal! gv
-    if mode() ==# 'V'
-        let visualTarget.linewise = 1
-        normal! V
-    else
-        normal! v
-    endif
 
     let isNewSelection = s:isNewSelection(visualTarget)
     if isNewSelection
@@ -404,7 +423,7 @@ endfunction
 " undo last operation if it created a new undo position
 function! targets#undo(lastseq)
     if undotree().seq_cur > a:lastseq
-        silent! execute "normal! u"
+        silent! execute 'normal! u'
     endif
 endfunction
 

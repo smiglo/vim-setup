@@ -1,74 +1,100 @@
 " Commands {{{
 
-command! -complete=customlist,buffest#regcomplete -nargs=1
-      \ Regsplit call buffest#regdo(<f-args>, 'split')
-command! -complete=customlist,buffest#regcomplete -nargs=1
-      \ Regvsplit call buffest#regdo(<f-args>, 'vsplit')
-command! -complete=customlist,buffest#regcomplete -nargs=1
-      \ Regtabedit call buffest#regdo(<f-args>, 'tabedit')
+command! -complete=customlist,buffest#reg_complete -nargs=1
+      \ Regsplit call buffest#reg_do('split', <f-args>)
+command! -complete=customlist,buffest#reg_complete -nargs=1
+      \ Regvsplit call buffest#reg_do('vsplit', <f-args>)
+command! -complete=customlist,buffest#reg_complete -nargs=1
+      \ Regtabedit call buffest#reg_do('tabedit', <f-args>)
+command! -complete=customlist,buffest#reg_complete -nargs=1
+      \ Regedit call buffest#reg_do('edit', <f-args>)
+command! -complete=customlist,buffest#reg_complete -nargs=1
+      \ Regpedit call buffest#reg_do('pedit', <f-args>)
 
-command! -complete=customlist,buffest#listfieldcomplete -nargs=*
-      \ Qflistsplit call buffest#qflistdo('split', <f-args>)
-command! -complete=customlist,buffest#listfieldcomplete -nargs=*
-      \ Qflistvsplit call buffest#qflistdo('vsplit', <f-args>)
-command! -complete=customlist,buffest#listfieldcomplete -nargs=*
-      \ Qflisttabedit call buffest#qflistdo('tabedit', <f-args>)
+command! -complete=customlist,buffest#listfield_complete -nargs=*
+      \ Qflistsplit call buffest#qflist_do('split', <f-args>)
+command! -complete=customlist,buffest#listfield_complete -nargs=*
+      \ Qflistvsplit call buffest#qflist_do('vsplit', <f-args>)
+command! -complete=customlist,buffest#listfield_complete -nargs=*
+      \ Qflisttabedit call buffest#qflist_do('tabedit', <f-args>)
+command! -complete=customlist,buffest#listfield_complete -nargs=*
+      \ Qflistedit call buffest#qflist_do('edit', <f-args>)
 
-command! -complete=customlist,buffest#listfieldcomplete -nargs=*
-      \ Loclistsplit call buffest#loclistdo('split', <f-args>)
-command! -complete=customlist,buffest#listfieldcomplete -nargs=*
-      \ Loclistvsplit call buffest#loclistdo('vsplit', <f-args>)
-command! -complete=customlist,buffest#listfieldcomplete -nargs=*
-      \ Loclisttabedit call buffest#loclistdo('tabedit', <f-args>)
+command! -complete=customlist,buffest#listfield_complete -nargs=*
+      \ Loclistsplit call buffest#loclist_do('aboveleft split', buffest#loclist_id(), <f-args>)
+command! -complete=customlist,buffest#listfield_complete -nargs=*
+      \ Loclistvsplit call buffest#loclist_do('aboveleft vsplit', buffest#loclist_id(), <f-args>)
+command! -complete=customlist,buffest#listfield_complete -nargs=*
+      \ Loclisttabedit call buffest#loclist_do('tabedit', '0', <f-args>)
+command! -complete=customlist,buffest#listfield_complete -nargs=*
+      \ Loclistedit call buffest#loclist_do('edit', '0', <f-args>)
 
 " }}}
 
 " Bindings {{{
 
-if !hasmapto('<Plug>Regsplit') && mapcheck('c@', 'n') == ''
-  map <unique> c@ <Plug>Regsplit
+if !hasmapto('<Plug>BuffestRegsplit') && mapcheck('c@', 'n') ==# ''
   " Only map this if the defaul mapping is used
-  nnoremap <unique> c@@ :Regsplit "<cr>
+  if mapcheck('c@@', 'n') ==# ''
+    nnoremap <silent> <unique> c@@ :silent Regsplit "<cr>
+  endif
+  nmap <silent> <unique> c@ <Plug>BuffestRegsplit
 endif
 
-nnoremap <Plug>Regsplit :execute 'Regsplit '.nr2char(getchar())<cr>
+nnoremap <Plug>BuffestRegsplit :silent execute 'Regsplit '.nr2char(getchar())<cr>
 
-if hasmapto('<Plug>Regvsplit')
-  nnoremap <Plug>Regvsplit :execute 'Regvsplit '.nr2char(getchar())<cr>
+if hasmapto('<Plug>BuffestRegvsplit')
+  nnoremap <Plug>BuffestRegvsplit :silent execute 'Regvsplit '.nr2char(getchar())<cr>
 endif
 
-if hasmapto('<Plug>Regtabedit')
-  nnoremap <Plug>Regtabedit :execute 'Regtabedit '.nr2char(getchar())<cr>
+if hasmapto('<Plug>BuffestRegtabedit')
+  nnoremap <Plug>BuffestRegtabedit :silent execute 'Regtabedit '.nr2char(getchar())<cr>
 endif
 
-if !hasmapto('<Plug>Qflistsplit') && mapcheck('c,q', 'n') == ''
-  map <unique> c,q <Plug>Qflistsplit
+if hasmapto('<Plug>BuffestRegedit')
+  nnoremap <Plug>BuffestRegedit  :silent execute 'Regedit '.nr2char(getchar())<cr>
 endif
 
-nnoremap <Plug>Qflistsplit :Qflistsplit<cr>
-
-if hasmapto('<Plug>Qflistvsplit')
-  nnoremap <Plug>Qflistvsplit :Qflistvsplit<cr>
+if hasmapto('<Plug>BuffestRegpedit')
+  nnoremap <Plug>BuffestRegpedit  :silent execute 'Regpedit '.nr2char(getchar())<cr>
 endif
 
-if hasmapto('<Plug>Qflisttabedit')
-  nnoremap <Plug>Qflisttabedit :Qflisttabedit<cr>
+if !hasmapto('<Plug>BuffestQflistsplit') && mapcheck('c\q', 'n') ==# ''
+  nmap <silent> <unique> c\q <Plug>BuffestQflistsplit
 endif
 
-if !hasmapto('<Plug>Loclistsplit') && mapcheck('c,l', 'n') == ''
-  map <unique> c,l <Plug>Loclistsplit
+nnoremap <Plug>BuffestQflistsplit :silent Qflistsplit<cr>
+
+if hasmapto('<Plug>BuffestQflistvsplit')
+  nnoremap <Plug>BuffestQflistvsplit :silent Qflistvsplit<cr>
 endif
 
-nnoremap <Plug>Loclistsplit :Loclistsplit<cr>
-
-if hasmapto('<Plug>Loclistvsplit')
-  nnoremap <Plug>Loclistvsplit :Loclistvsplit<cr>
+if hasmapto('<Plug>BuffestQflisttabedit')
+  nnoremap <Plug>BuffestQflisttabedit :silent Qflisttabedit<cr>
 endif
 
-if hasmapto('<Plug>Loclisttabedit')
-  nnoremap <Plug>Loclisttabedit :Loclisttabedit<cr>
+if hasmapto('<Plug>BuffestQflistedit')
+  nnoremap <Plug>BuffestQflistedit :silent Qflistedit<cr>
+endif
+
+if !hasmapto('<Plug>BuffestLoclistsplit') && mapcheck('c\l', 'n') ==# ''
+  nmap <silent> <unique> c\l <Plug>BuffestLoclistsplit
+endif
+
+nnoremap <Plug>BuffestLoclistsplit :silent Loclistsplit<cr>
+
+if hasmapto('<Plug>BuffestLoclistvsplit')
+  nnoremap <Plug>BuffestLoclistvsplit :silent Loclistvsplit<cr>
+endif
+
+if hasmapto('<Plug>BuffestLoclisttabedit')
+  nnoremap <Plug>BuffestLoclisttabedit :silent Loclisttabedit<cr>
+endif
+
+if hasmapto('<Plug>BuffestLoclistedit')
+  nnoremap <Plug>BuffestLoclistedit :silent Loclistedit<cr>
 endif
 
 " }}}
 
-" vim: set fdm=marker
+" vim:set et sw=2 ts=2 fdm=marker:

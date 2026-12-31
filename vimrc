@@ -1114,7 +1114,7 @@ function! ClipStore(reg)
   endif
   if $CLIP_FILE == "" | return | endif
   call writefile(getreg(a:reg, 1, 1), $CLIP_FILE . ".vim", "s")
-  let out = system("$SCRIPT_PATH/bin/oth/tmux-xclip --put $CLIP_FILE.vim")
+  let out = system("$SCRIPT_PATH/bin/tmux/tmux-xclip --put $CLIP_FILE.vim")
 endfunction
 function! ClipPaste(cmd, clip)
   if has('gui_running') || $TMUX == ""
@@ -1123,7 +1123,7 @@ function! ClipPaste(cmd, clip)
   endif
   let y_store = @y
   if a:clip == "xclip-get"
-    let @y = system("$SCRIPT_PATH/bin/oth/tmux-xclip --get")
+    let @y = system("$SCRIPT_PATH/bin/tmux/tmux-xclip --get")
   elseif $TMUX != ""
     if a:clip == "last"
       let @y = system("tmux show-buffer")
@@ -1165,11 +1165,13 @@ nnoremap <silent> <Leader>cf  :let @f = expand("%")   <BAR> let @+=@f<CR>
 nnoremap <silent> <Leader>cF  :let @f = expand("%:t") <BAR> let @+=@f<CR>
 nnoremap <silent> <Leader>cFF :let @f = expand("%:p") <BAR> let @+=@f<CR>
 nnoremap          <Leader>/-  /\m[–—“”’]/<CR>
-nnoremap          <Leader>DD  ggVGd
 nnoremap          <Leader>q   :q!<CR>
 nnoremap          tq          :q!<CR>
 nnoremap          tw          :w!<CR>
 vnoremap <CR> y
+nnoremap <Leader>DD       ggVGd
+nnoremap <Leader>D<Down>  VGd
+nnoremap <Leader>D<Up>    Vggd
 " move to newet jump location with <c-n> (as older with <c-o>), also stores
 " that functionality that is later lost by mapping done for tab (%)
 nnoremap <c-n> <c-i>
@@ -1549,11 +1551,6 @@ nmap <F12>= :setlocal spell!<CR>
 " set file types {{{
 nmap <F12>fl :set filetype=log<CR>
 nmap <F12>fD :set filetype=default<CR>
-" wiki page editing {{{
-if has('win16') || has('win32') || has('win64')
-  nmap <silent> <F12>fW :setfiletype Wikipedia<CR>
-endif
-" }}}
 " }}}
 " default makeprg {{{
 nmap <S-F9> :call TBMake()<CR>
@@ -1682,7 +1679,6 @@ if $VIM_YCM_PATH == '' || $VIM_YCM_PATH == '-'
 else
   set runtimepath+=$VIM_YCM_PATH
   let g:ycm_folder = $VIM_YCM_PATH
-  let g:clang_complete_loaded = 1
   let g:ycm_auto_trigger = 1
   let g:ycm_min_num_of_chars_for_completion = 12
   let g:ycm_key_invoke_completion = '<C-f>'
@@ -1810,7 +1806,6 @@ let g:SignaturePurgeConfirmation=1
 " }}}
 " FZF {{{
 if $FZF_INSTALLED ==? "true"
-  let g:loaded_ctrlp = 1 " Disables Ctrl-P
   if $VIM_FZF_RUNTIME_PATH != ""
     execute 'set runtimepath+=' . fnameescape($VIM_FZF_RUNTIME_PATH)
   endif
@@ -1880,25 +1875,6 @@ let g:clever_f_mark_cursor = 1
 let g:clever_f_mark_char_color = 'IncSearch'
 let g:clever_f_repeat_last_char_inputs = ["\<CR>", "\<Tab>"]
 " }}}
-" Ctrl-P {{{
-if ! exists("g:loaded_ctrlp") || g:loaded_ctrlp == 0
-  let g:ctrlp_working_path_mode = 'a'
-  let g:ctrlp_max_files = 0
-  let g:ctrlp_match_window = 'bottom,order:ttb,min:1,max:10,results:100'
-  let g:ctrlp_clear_cache_on_exit = 0
-  " let g:ctrlp_show_hidden = 1
-  if exists("g:ctrlp_custom_ignore")
-    unlet g:ctrlp_custom_ignore
-  endif
-  let g:ctrlp_custom_ignore = {
-        \ 'dir':  '\v[\/](\.(git|hg|svn))|(' . $VIM_CTRLP_IGNORE_DIRS . ')$',
-        \ 'file': '\v\.(class|exe|so|dll|o|tar|tgz)$',
-        \ }
-  " let g:ctrlp_arg_map = 1
-  " let g:ctrlp_lazy_update = 50
-  " let g:ctrlp_default_input = 1
-endif
-" }}}
 " Scratch {{{
 let g:scratch_persistence_file = $VIM_UTILS_PATH . '/scratch.txt'
 let g:scratch_filetype = 'default'
@@ -1909,9 +1885,6 @@ nmap <F12>gS  <plug>(scratch-insert-clear)
 xmap <F12>gs  <plug>(scratch-selection-reuse)
 xmap <F12>gS  <plug>(scratch-selection-clear)
 nmap <F12>gSP :ScratchPreview<CR>
-" }}}
-" Cheat {{{
-let g:CheatDoNotReplaceKeywordPrg=1
 " }}}
 " Ag-Ack {{{
 if executable('ag')
@@ -1935,24 +1908,6 @@ endif
 " Tabline # {{{
 let g:tabline_path='short'
 let g:tabline_max=20
-" }}}
-" VimWiki # {{{
-if $VIM_WIKIS != ""
-  let g:vimwiki_list = eval( '[' . $VIM_WIKIS . ']' )
-endif
-" }}}
-" Syntastic {{{
-let g:loaded_syntastic_plugin = 1 " Disable the plugin
-let g:syntastic_always_populate_loc_list = 1
-let g:syntastic_auto_loc_list = 0
-let g:syntastic_check_on_open = 1
-let g:syntastic_check_on_wq = 0
-" let g:syntastic_cpp_compiler = 'clang++'
-" let g:syntastic_cpp_compiler_options = ' -std=c++11 -stdlib=libc++'
-let g:syntastic_cpp_compiler = 'g++'
-let g:syntastic_cpp_compiler_options = ' -std=c++11'
-let g:syntastic_cpp_remove_include_errors = 1
-let g:syntastic_cpp_check_header = 1
 " }}}
 " Man # {{{
 nnoremap <expr> K ':Man ' . expand('<cword>') . '<CR>'
@@ -1985,9 +1940,6 @@ vmap a<Tab>  <Plug>(matchup-a%)
 vmap i<Tab>  <Plug>(matchup-i%)
 let g:matchup_matchparen_status_offscreen = 0
 let g:matchup_matchparen_scrolloff = 1
-" }}}
-" CMake " {{{
-let g:loaded_cmake = 1
 " }}}
 " Smooth Scroll " {{{
 noremap <silent> <c-u>  :<C-U>call smooth_scroll#up(&scroll, 14, 2)<CR>

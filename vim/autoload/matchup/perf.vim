@@ -1,4 +1,4 @@
-" vim match-up - matchit replacement and more
+" vim match-up - even better matching
 "
 " Maintainer: Andy Massimino
 " Email:      a@normed.space
@@ -17,7 +17,7 @@ function! matchup#perf#tic(context)
 endfunction
 
 function! matchup#perf#toc(context, state)
-  let l:elapsed = s:reltimefloat(reltime(s:time_start[a:context]))
+  let l:elapsed = s:Reltimefloat(reltime(s:time_start[a:context]))
 
   let l:key = a:context.'#'.a:state
   if has_key(g:matchup#perf#times, l:key)
@@ -36,16 +36,31 @@ function! matchup#perf#toc(context, state)
   endif
 endfunction
 
+function! s:sort_by_last(a, b)
+  let l:a = g:matchup#perf#times[a:a].last
+  let l:b = g:matchup#perf#times[a:b].last
+  return l:a == l:b ? 0 : l:a > l:b ? 1 : -1
+endfunction
+
 function! matchup#perf#show_times()
   let l:keys = keys(g:matchup#perf#times)
   let l:contexts = uniq(sort(map(copy(l:keys), 'split(v:val, "#")[0]')))
+  if empty(l:contexts)
+    echo 'no times'
+    return
+  end
 
-  echo printf("%42s%11s%17s", 'average', 'last', 'maximum')
+  echohl Title
+  echo printf('%42s%11s%17s', 'average', 'last', 'maximum')
+  echohl None
   for l:c in l:contexts
+    echohl Special
     echo '['.l:c.']'
+    echohl None
     let l:states = filter(copy(l:keys), 'v:val =~# "^\\V'.l:c.'#"')
+    call sort(l:states, 's:sort_by_last')
     for l:s in l:states
-      echo printf("  %-25s%12.2gms%12.2gms%12.2gms",
+      echo printf('  %-25s%12.2gms%12.2gms%12.2gms',
             \ join(split(l:s,'#')[1:],'#'),
             \ 1000*g:matchup#perf#times[l:s].emavg,
             \ 1000*g:matchup#perf#times[l:s].last,
@@ -75,7 +90,7 @@ endfunction
 " }}}1
 function! matchup#perf#timeout_check() " {{{1
   if !s:timeout_enabled | return 0 | endif
-  let l:elapsed = 1000.0 * s:reltimefloat(reltime(s:timeout_pulse_time))
+  let l:elapsed = 1000.0 * s:Reltimefloat(reltime(s:timeout_pulse_time))
   let s:timeout -= l:elapsed
   let s:timeout_pulse_time = reltime()
   return s:timeout <= 0.0
@@ -85,11 +100,9 @@ endfunction
 
 " function! s:reltimefloat(time) {{{1
 if exists('*reltimefloat')
-  function! s:reltimefloat(time)
-    return reltimefloat(a:time)
-  endfunction
+  let s:Reltimefloat = function('reltimefloat')
 else
-  function! s:reltimefloat(time)
+  function! s:Reltimefloat(time)
     return str2float(reltimestr(a:time))
   endfunction
 endif

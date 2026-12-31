@@ -7,7 +7,7 @@ git submodule update --init YouCompleteMe
   cd YouCompleteMe
   git clean -dxf
   git submodule update --init --recursive
-  patch -p0 <../YouCompleteMe.patch
+  patch -p0 <../.patches/YouCompleteMe.patch
 )
 ./install.sh --force YouCompleteMe
 

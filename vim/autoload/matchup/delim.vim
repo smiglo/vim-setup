@@ -1,4 +1,4 @@
-" vim match-up - matchit replacement and more
+" vim match-up - even better matching
 "
 " Maintainer: Andy Massimino
 " Email:      a@normed.space
@@ -7,8 +7,8 @@
 let s:save_cpo = &cpo
 set cpo&vim
 
-function! matchup#delim#get_next(type, side, ...) " {{{1
-  return s:get_delim(extend({
+function! matchup#delim#get_next(type, side, ...) abort " {{{1
+  return s:get_delim_multi(extend({
         \ 'direction' : 'next',
         \ 'type' : a:type,
         \ 'side' : a:side,
@@ -16,8 +16,8 @@ function! matchup#delim#get_next(type, side, ...) " {{{1
 endfunction
 
 " }}}1
-function! matchup#delim#get_prev(type, side, ...) " {{{1
-  return s:get_delim(extend({
+function! matchup#delim#get_prev(type, side, ...) abort " {{{1
+  return s:get_delim_multi(extend({
         \ 'direction' : 'prev',
         \ 'type' : a:type,
         \ 'side' : a:side,
@@ -25,8 +25,8 @@ function! matchup#delim#get_prev(type, side, ...) " {{{1
 endfunction
 
 " }}}1
-function! matchup#delim#get_current(type, side, ...) " {{{1
-  return s:get_delim(extend({
+function! matchup#delim#get_current(type, side, ...) abort " {{{1
+  return s:get_delim_multi(extend({
         \ 'direction' : 'current',
         \ 'type' : a:type,
         \ 'side' : a:side,
@@ -34,7 +34,34 @@ function! matchup#delim#get_current(type, side, ...) " {{{1
 endfunction
 
 " }}}1
-function! matchup#delim#get_matching(delim, ...) " {{{1
+function! matchup#delim#get_surrounding(type, count, opts) abort " {{{1
+  return matchup#delim#get_surrounding_impl(a:type, a:count, a:opts)
+endfunction
+
+" }}}1
+
+function! s:get_delim_multi(opts) abort " {{{1
+  let l:best = {}
+  for l:e in get(get(b:, 'matchup_active_engines', {}), a:opts.type, [])
+    let l:res = call(s:engines[l:e].get_delim, [a:opts])
+    if l:res is 0 | return | endif
+    if empty(l:res) | continue | endif
+    if a:opts.direction ==# 'current'
+      return l:res
+    elseif a:opts.direction ==# 'next'
+          \ && (empty(l:best) || matchup#pos#smaller(l:res, l:best))
+      let l:best = l:res
+    elseif a:opts.direction ==# 'prev'
+          \ && (empty(l:best) || matchup#pos#larger(l:res, l:best))
+      let l:best = l:res
+    endif
+  endfor
+  return l:best
+endfunction
+
+" }}}1
+
+function! matchup#delim#get_matching(delim, ...) abort " {{{1
   if empty(a:delim) || !has_key(a:delim, 'lnum') | return {} | endif
 
   let l:opts = a:0 && type(a:1) == type({}) ? a:1 : {}
@@ -55,7 +82,8 @@ function! matchup#delim#get_matching(delim, ...) " {{{1
     endif
 
     let l:res = a:delim.get_matching(l:down, l:stopline)
-    if l:res[0][1] > 0
+    if empty(l:res)
+    elseif l:res[0][1] > 0
       call extend(l:matches, l:res)
     elseif l:down
       let l:matches = []
@@ -88,11 +116,8 @@ function! matchup#delim#get_matching(delim, ...) " {{{1
     let l:matching.cnum = l:cnum
     let l:matching.match = l:match
     let l:matching.side = l:i == 0 ? 'open'
-        \ : l:i == len(l:matches)-1 ? 'close' : 'mid'
-    let l:matching.is_open = !a:delim.is_open
-    let l:matching.class[1] = 'FIXME'
-    let l:matching.corr  = a:delim.match
-    let l:matching.rematch = a:delim.regextwo[l:matching.side]
+          \ : l:i == len(l:matches)-1 ? 'close' : 'mid'
+    let l:matching.class[1] = '__mid__'
     let l:matching.match_index = l:i
 
     call add(l:matching_list, l:matching)
@@ -101,28 +126,29 @@ function! matchup#delim#get_matching(delim, ...) " {{{1
   " set up links between matches
   for l:i in range(len(l:matching_list))
     let l:c = l:matching_list[l:i]
-    if !has_key(l:c, 'links')
-      let l:c.links = {}
-    endif
+    let l:c.links = {}
     let l:c.links.next = l:matching_list[(l:i+1) % len(l:matching_list)]
     let l:c.links.prev = l:matching_list[l:i-1]
     let l:c.links.open = l:matching_list[0]
     let l:c.links.close = l:matching_list[-1]
   endfor
 
-  if a:0
-    return l:matching_list
-  else
-    " old syntax: open->close, close->open
-    if !len(l:matching_list) | return {} | endif
-    return a:delim.side ==# 'open' ? l:matching_list[-1]
-       \ : l:matching_list[0]
+  " allow empty marker ending
+  " TODO: use a sentinel value instead of empty
+  if len(l:matching_list) >= 2 && empty(l:matching_list[-1].match)
+    if get(l:opts, 'highlighting', 0) && len(l:matching_list) <= 2
+      return []
+    endif
+    let l:matching_list[0].links.prev = l:matching_list[-2]
+    let l:matching_list[-2].links.next = l:matching_list[0]
   endif
 
+  return l:matching_list
 endfunction
 
 " }}}1
-function! matchup#delim#get_surrounding(type, ...) " {{{1
+
+function! matchup#delim#get_surrounding_impl(type, ...) abort " {{{1
   call matchup#perf#tic('delim#get_surrounding')
 
   let l:save_pos = matchup#pos#get_cursor()
@@ -143,21 +169,47 @@ function! matchup#delim#get_surrounding(type, ...) " {{{1
   if matchup#delim#skip() " TODO: check for insert mode (?)
     let l:delimopts.check_skip = 0
   endif
+  " TODO: pin skip
+  if get(l:opts, 'check_skip', 0)
+    let l:delimopts.check_skip = 1
+  endif
+  let l:delimopts.stopline = get(l:opts, 'stopline', s:stopline)
 
   " keep track of the outermost pair found so far
   " returned when g:matchup_delim_count_fail = 1
   let l:best = []
 
+  " if the buffer changed, clear the cache
+  let l:bufnr = bufnr('%')
+  if !has_key(s:cache, l:bufnr) || s:cache_valid[l:bufnr] != b:changedtick
+    let s:cache[l:bufnr] = {}
+    let s:cache_valid[l:bufnr] = b:changedtick
+  endif
+
   while l:pos_val_open < l:pos_val_last
-    let l:open = matchup#delim#get_prev(a:type,
-          \ l:local ? 'open_mid' : 'open', l:delimopts)
+    " store found delims in a cache by cursor position
+    let l:key = string(getcurpos()) . mode()
+    if has_key(s:cache[l:bufnr], l:key)
+      let l:open = s:cache[l:bufnr][l:key]
+    else
+      let l:open = matchup#delim#get_prev(a:type,
+            \ l:local ? 'open_mid' : 'open', l:delimopts)
+      let s:cache[l:bufnr][l:key] = l:open
+    endif
     if empty(l:open) | break | endif
 
+    " if configured, we may still accept this match
     if matchup#perf#timeout_check() && !g:matchup_delim_count_fail
       break
     endif
 
     let l:matches = matchup#delim#get_matching(l:open, 1)
+
+    " TODO: getting one match result here is surely wrong
+    if len(l:matches) == 1
+      let l:matches = []
+    endif
+
     if has_key(l:opts, 'matches')
       let l:opts.matches = l:matches
     endif
@@ -165,7 +217,7 @@ function! matchup#delim#get_surrounding(type, ...) " {{{1
     if len(l:matches)
       let l:close = l:local ? l:open.links.next : l:open.links.close
       let l:pos_val_try = matchup#pos#val(l:close)
-          \ + matchup#delim#end_offset(l:close)
+            \ + matchup#delim#end_offset(l:close)
     endif
 
     if len(l:matches) && l:pos_val_try >= l:pos_val_cursor
@@ -175,14 +227,17 @@ function! matchup#delim#get_surrounding(type, ...) " {{{1
         call matchup#perf#toc('delim#get_surrounding', 'accept')
         return [l:open, l:close]
       endif
-      call matchup#pos#set_cursor(matchup#pos#prev(l:open))
       let l:counter -= 1
       let l:best = [l:open, l:close]
     else
-      call matchup#pos#set_cursor(matchup#pos#prev(l:open))
       let l:pos_val_last = l:pos_val_open
       let l:pos_val_open = matchup#pos#val(l:open)
     endif
+
+    if l:open.lnum == 1 && l:open.cnum == 1
+      break
+    endif
+    call matchup#pos#set_cursor(matchup#pos#prev(l:open))
   endwhile
 
   if !empty(l:best) && g:matchup_delim_count_fail
@@ -197,8 +252,11 @@ function! matchup#delim#get_surrounding(type, ...) " {{{1
   return [{}, {}]
 endfunction
 
+let s:cache = {}
+let s:cache_valid = {}
+
 " }}}1
-function! matchup#delim#get_surround_nearest(open, ...) " {{{1
+function! matchup#delim#get_surround_nearest(open, ...) abort " {{{1
   " finds the first consecutive pair whose start
   " positions surround pos (default to the cursor)
   let l:cur_pos = a:0 ? a:1 : matchup#pos#get_cursor()
@@ -224,7 +282,7 @@ endfunction
 
 " }}}1
 
-function! matchup#delim#jump_target(delim) " {{{1
+function! matchup#delim#jump_target(delim) abort " {{{1
   let l:save_pos = matchup#pos#get_cursor()
 
   " unicode note: technically wrong, but works in practice
@@ -240,7 +298,7 @@ function! matchup#delim#jump_target(delim) " {{{1
     call matchup#pos#set_cursor(a:delim.lnum, l:column)
 
     let l:delim_test = matchup#delim#get_current('all', 'both_all')
-    if l:delim_test.class[0] ==# a:delim.class[0]
+    if empty(l:delim_test) || l:delim_test.class[0] ==# a:delim.class[0]
       break
     endif
 
@@ -252,13 +310,18 @@ function! matchup#delim#jump_target(delim) " {{{1
 endfunction
 
 " }}}1
-function! matchup#delim#end_offset(delim) " {{{1
+function! matchup#delim#end_offset(delim) abort " {{{1
   return max([0, match(a:delim.match, '.$')])
 endfunction
 
 " }}}1
+function! matchup#delim#end_pos(delim) abort " {{{1
+  return [a:delim.lnum, a:delim.cnum + matchup#delim#end_offset(a:delim)]
+endfunction
 
-function! s:get_delim(opts) " {{{1
+" }}}1
+
+function! s:get_delim(opts) abort " {{{1
   " arguments: {{{2
   "   opts = {
   "     'direction'   : 'next' | 'prev' | 'current'
@@ -268,23 +331,27 @@ function! s:get_delim(opts) " {{{1
   "     'side'        : 'open'     | 'close'
   "                   | 'both'     | 'mid'
   "                   | 'both_all' | 'open_mid'
-  "  }
+  "   }
   "
   "  }}}2
   " returns: {{{2
   "   delim = {
-  "     type     : 'delim'
   "     lnum     : line number
   "     cnum     : column number
+  "     type     : e.g., 'delim_tex'
   "     match    : the actual text match
+  "     side     : 'open' | 'close' | 'mid'
+  "     class    : [ c1, c2 ] identifies the kind of match_words
+  "     skip     : skip state
+  "     get_matching: callback used to get matching delims
+  "     highlighting: whether the request was for highlighting
+  "
+  "     ... Parser dependent ...
   "     augment  : how to match a corresponding open
   "     groups   : dict of captured groups
-  "     side     : 'open' | 'close' | 'mid'
-  "     is_open  : side == 'open'
-  "     class    : [ c1, c2 ] identifies the kind of match_words
-  "     regexone : the regex item, like \1foo
-  "     regextwo : the regex_backref item, like \(group\)foo
-  "     rematch  : regular expression to use in match highlight
+  "     regexone : the regex items, like \1foo
+  "     regextwo : the regex_capture items, like \(group\)foo
+  "     midmap   : ??
   "   }
   "
   " }}}2
@@ -292,6 +359,8 @@ function! s:get_delim(opts) " {{{1
   if !get(b:, 'matchup_delim_enabled', 0)
     return {}
   endif
+
+  if has('*state') && state('a') !=# '' | return {} | endif
 
   call matchup#perf#tic('s:get_delim')
 
@@ -313,11 +382,13 @@ function! s:get_delim(opts) " {{{1
     let l:cursorpos -= 1
   endif
 
-  let s:invert_skip = 0
+  call matchup#delim#set_invert_skip(0)
 
   if a:opts.direction ==# 'current'
     let l:check_skip = get(a:opts, 'check_skip',
-          \ g:matchup_delim_noskips >= 2)
+          \ g:matchup_delim_noskips >= 2
+          \ || g:matchup_delim_noskips >= 1
+          \     && getline(line('.'))[l:cursorpos-1] =~? '[^[:punct:]]')
     if l:check_skip && matchup#delim#skip(line('.'), l:cursorpos)
       return {}
     endif
@@ -334,7 +405,6 @@ function! s:get_delim(opts) " {{{1
   " note: we expect this to give false-positives with \ze
   if a:opts.direction ==# 'current'
     let l:re .= '\%>'.(l:cursorpos).'c'
-  "  let l:re = '\%<'.(l:cursorpos+1).'c' . l:re
   endif
 
   " allow overlapping delimiters
@@ -347,14 +417,7 @@ function! s:get_delim(opts) " {{{1
     let l:re .= '\&'
   endif
 
-  " use b:match_ignorecase (defunct)
-
-  " move cursor one left for searchpos if necessary
   let l:need_restore_cursor = 0
-  if l:insertmode
-    call matchup#pos#set_cursor(line('.'), col('.')-1)
-    let l:need_restore_cursor = 1
-  endif
 
   " stopline may depend on the current action
   let l:stopline = get(a:opts, 'stopline', s:stopline)
@@ -365,23 +428,22 @@ function! s:get_delim(opts) " {{{1
   " or forwards or backwards (if direction == next or prev)
   " for current, we actually search leftwards from the cursor
   while 1
+    let l:to = matchup#perf#timeout()
     let [l:lnum, l:cnum] = a:opts.direction ==# 'next'
-          \ ? searchpos(l:re, 'cnW', line('.') + l:stopline)
+          \ ? searchpos(l:re, 'cnW', line('.') + l:stopline, l:to)
           \ : a:opts.direction ==# 'prev'
-          \   ? searchpos(l:re, 'bcnW', max([line('.') - l:stopline, 1]))
-          \   : searchpos(l:re, 'bcnW', line('.'))
+          \   ? searchpos(l:re, 'bcnW',
+          \               max([line('.') - l:stopline, 1]), l:to)
+          \   : searchpos(l:re, l:insertmode ? 'bnW' : 'bcnW',
+          \               line('.'), l:to)
     if l:lnum == 0 | break | endif
 
-    let l:wordish_skip = g:matchup_delim_noskips == 1
-          \ && getline(l:lnum)[l:cnum-1] =~ '[^[:punct:]]'
-    if a:opts.direction ==# 'current' && l:wordish_skip
-      return {}
-    endif
-
-    " note: the skip here should not be needed
+    " note: the skip here should never be called
     " in 'current' mode, but be explicit
     if a:opts.direction !=# 'current'
-          \ && (l:check_skip || l:wordish_skip)
+          \ && (l:check_skip || g:matchup_delim_noskips == 1
+          \     && getline(l:lnum)[l:cnum-1] =~? '[^[:punct:]]'
+          \     || g:matchup_delim_noskips >= 2)
           \ && matchup#delim#skip(l:lnum, l:cnum)
           \ && (a:opts.direction ==# 'prev' ? (l:lnum > 1 || l:cnum > 1)
           \     : (l:lnum < line('$') || l:cnum < len(getline('$'))))
@@ -404,8 +466,6 @@ function! s:get_delim(opts) " {{{1
     let l:need_restore_cursor = 1
   endif
 
-  " reset ignorecase (defunct)
-
   " restore cursor
   if l:need_restore_cursor
     call matchup#pos#set_cursor(l:save_pos)
@@ -419,12 +479,21 @@ function! s:get_delim(opts) " {{{1
     return {}
   endif
 
-  " XXX: workaround an apparent obscure vim bug where the
-  " reported syntax id is incorrect on the first synID() call
-  call matchup#delim#skip(l:lnum, l:cnum)
+  if matchup#perf#timeout_check()
+    return {}
+  endif
 
-  let l:skip_state = l:check_skip ? 0
-        \ : matchup#delim#skip(l:lnum, l:cnum)
+  let l:skip_state = 0
+  if !l:check_skip && (!&synmaxcol || l:cnum <= &synmaxcol)
+    " XXX: workaround an apparent obscure vim bug where the
+    " reported syntax id is incorrect on the first synID() call
+    call matchup#delim#skip(l:lnum, l:cnum)
+    if matchup#perf#timeout_check()
+      return {}
+    endif
+
+    let l:skip_state = matchup#delim#skip(l:lnum, l:cnum)
+  endif
 
   " now we get more data about the match in this position
   " there may be capture groups which need to be stored
@@ -435,19 +504,13 @@ function! s:get_delim(opts) " {{{1
         \ 'cnum'     : l:cnum,
         \ 'type'     : '',
         \ 'match'    : '',
-        \ 'augment'  : '',
-        \ 'groups'   : '',
         \ 'side'     : '',
-        \ 'is_open'  : '',
         \ 'class'    : [],
-        \ 'regexone' : '',
-        \ 'regextwo' : '',
-        \ 'rematch'  : '',
         \ 'skip'     : l:skip_state,
         \}
 
-  for l:type in s:types[a:opts.type]
-    let l:parser_result = l:type.parser(l:lnum, l:cnum, a:opts)
+  for l:P in s:engines.classic.parsers[a:opts.type]
+    let l:parser_result = l:P(l:lnum, l:cnum, a:opts)
     if !empty(l:parser_result)
       let l:result = extend(l:parser_result, l:result, 'keep')
       break
@@ -465,8 +528,8 @@ function! s:parser_delim_new(lnum, cnum, opts) " {{{1
   let l:cursorpos = a:opts.cursorpos
   let l:found = 0
 
-  let l:sides = s:sidedict[a:opts.side]
-  let l:rebrs = b:matchup_delim_lists[a:opts.type].regex_backref
+  let l:sides = matchup#loader#sidedict()[a:opts.side]
+  let l:rebrs = b:matchup_delim_lists[a:opts.type].regex_capture
 
   " use b:match_ignorecase
   let l:ic = get(b:, 'match_ignorecase', 0) ? '\c' : '\C'
@@ -527,6 +590,22 @@ function! s:parser_delim_new(lnum, cnum, opts) " {{{1
         continue
       endif
 
+      " handle syntax check- currently used for 'same' matches
+      if has_key(l:extra_entry, 'syn')
+        let [l:pat; l:args] = split(l:extra_entry.syn, ';')
+        let l:offs = str2nr(get(l:args, 0, 0))
+        let l:invert = 0
+        if l:pat[0] ==? '!'
+          let l:invert = 1
+          let l:pat = l:pat[1:]
+        endif
+        let l:res = matchup#util#in_synstack(
+              \ l:pat, a:lnum, a:cnum + l:offs)
+        if l:invert && l:res || !l:invert && !l:res
+          continue
+        endif
+      endif
+
       let l:found = 1
       break
     endfor
@@ -536,17 +615,15 @@ function! s:parser_delim_new(lnum, cnum, opts) " {{{1
     break
   endfor
 
-  " reset ignorecase (defunct)
-
   if !l:found
-      return {}
+    return {}
   endif
 
   let l:match = l:matches[0]
 
   let l:list = b:matchup_delim_lists[a:opts.type]
-  let l:thisre   = l:list.regex[l:i / l:ns]
-  let l:thisrebr = l:list.regex_backref[l:i / l:ns]
+  let l:thisregex  = l:list.regex[l:i / l:ns]
+  let l:thisrecap = l:list.regex_capture[l:i / l:ns]
 
   let l:augment = {}
 
@@ -555,28 +632,28 @@ function! s:parser_delim_new(lnum, cnum, opts) " {{{1
   let l:id = 0
 
   if l:side ==# 'open'
-    " XXX we might as well store all the groups...
-    "for l:br in keys(l:thisrebr.need_grp)
-    for l:br in range(1,9)
+    for l:br in keys(l:thisrecap.need_grp)
       if empty(l:matches[l:br]) | continue | endif
       let l:groups[l:br] = l:matches[l:br]
     endfor
   else
     let l:id = (l:side ==# 'close')
-          \ ? len(l:thisrebr.mid_list)+1
+          \ ? len(l:thisrecap.mid_list)+1
           \ : l:mid_id
 
-    if has_key(l:thisrebr.grp_renu, l:id)
-      for [l:br, l:to] in items(l:thisrebr.grp_renu[l:id])
+    " groups here must be renumbered to match the open pattern
+    if has_key(l:thisrecap.grp_renu, l:id)
+      for [l:br, l:to] in items(l:thisrecap.grp_renu[l:id])
         let l:groups[l:to] = l:matches[l:br]
       endfor
+      " let l:groups[0] = l:matches[0]
     endif
 
     " fill in augment pattern
     " TODO all the augment patterns should match,
     " but checking might be too slow
-    if has_key(l:thisrebr.aug_comp, l:id)
-      let l:aug = l:thisrebr.aug_comp[l:id][0]
+    if has_key(l:thisrecap.aug_comp, l:id)
+      let l:aug = l:thisrecap.aug_comp[l:id][0]
       let l:augment.str = matchup#delim#fill_backrefs(
             \ l:aug.str, l:groups, 0)
       let l:augment.unresolved = deepcopy(l:aug.outputmap)
@@ -589,12 +666,11 @@ function! s:parser_delim_new(lnum, cnum, opts) " {{{1
         \ 'augment'      : l:augment,
         \ 'groups'       : l:groups,
         \ 'side'         : l:side,
-        \ 'is_open'      : (l:side ==# 'open') ? 1 : 0,
         \ 'class'        : [(l:i / l:ns), l:id],
-        \ 'get_matching' : s:basetypes['delim_tex'].get_matching,
-        \ 'regexone'     : l:thisre,
-        \ 'regextwo'     : l:thisrebr,
-        \ 'rematch'      : l:re,
+        \ 'get_matching' : s:engines.classic.get_matching,
+        \ 'regexone'     : l:thisregex,
+        \ 'regextwo'     : l:thisrecap,
+        \ 'midmap'       : get(l:list, 'midmap', {}),
         \ 'highlighting' : get(a:opts, 'highlighting', 0),
         \}
 
@@ -602,7 +678,7 @@ function! s:parser_delim_new(lnum, cnum, opts) " {{{1
 endfunction
 " }}}1
 
-function! s:get_matching_delims(down, stopline) dict " {{{1
+function! s:get_matching_delims(down, stopline) dict abort " {{{1
   " called as:   a:delim.get_matching(...)
   " called from: matchup#delim#get_matching <- matchparen, motion
   "   from: matchup#delim#get_surrounding <- matchparen, motion, text_obj
@@ -616,41 +692,66 @@ function! s:get_matching_delims(down, stopline) dict " {{{1
       \ : [self.regextwo.open, 'bW', max([line('.') - a:stopline, 1])]
 
   " these are the anchors for searchpairpos
-  let l:open = self.regexone.open     " TODO is this right? BADLOGIC
+  " default to the backref '\1' patterns which will be filled in
+  let l:open = self.regexone.open
   let l:close = self.regexone.close
 
-  " if we're searching up, we anchor by the augment, if it exists
+  " if we're searching up, we anchor by the augment string, if it exists
   if !a:down && !empty(self.augment)
     let l:open = self.augment.str
   endif
 
-  " TODO temporary workaround for BADLOGIC
-  if a:down && self.side ==# 'mid'
+  " if going down from mid, we might not have all the groups yet
+  " TODO this could be improved via close augment strings
+  if a:down && self.side ==# 'mid' && !empty(self.augment.unresolved)
     let l:open = self.regextwo.open
+    let l:close = self.regextwo.close
   endif
 
   " turn \(\) into \%(\) for searchpairpos
   let l:open  = matchup#loader#remove_capture_groups(l:open)
   let l:close = matchup#loader#remove_capture_groups(l:close)
 
-  " fill in back-references
-  " TODO: BADLOGIC2: when going up we don't have these groups yet..
-  " the second anchor needs to be mid/self for mid self
+  " fill in necessary back-references
   let l:open = matchup#delim#fill_backrefs(l:open, self.groups, 0)
   let l:close = matchup#delim#fill_backrefs(l:close, self.groups, 0)
 
-  let s:invert_skip = self.skip
+  call matchup#delim#set_invert_skip(self.skip)
   if empty(b:matchup_delim_skip)
     let l:skip = 'matchup#delim#skip_default()'
   else
     let l:skip = 'matchup#delim#skip0()'
   endif
 
+  " disambiguate matches for languages like julia, matlab, ruby, etc
+  if !empty(self.midmap)
+    let l:midmap = self.midmap.elements
+    if self.side ==# 'mid'
+      let l:idx = filter(range(len(l:midmap)),
+            \ 'self.match =~# l:midmap[v:val][1]')
+    else
+      let l:syn = synIDattr(synID(self.lnum, self.cnum, 0), 'name')
+      let l:idx = filter(range(len(l:midmap)),
+            \ 'l:syn =~# l:midmap[v:val][0]')
+    endif
+    if len(l:idx)
+      let l:valid = l:midmap[l:idx[0]]
+      let l:skip = printf('matchup#delim#skip1(%s, %s)',
+            \ string(l:midmap[l:idx[0]]), string(l:skip))
+    else
+      let l:skip = printf('matchup#delim#skip2(%s, %s)',
+            \ string(self.midmap.strike), string(l:skip))
+    endif
+  endif
+
   if matchup#perf#timeout_check() | return [['', 0, 0]] | endif
 
   " improves perceptual performance in insert mode
   if mode() ==# 'i' || mode() ==# 'R'
-    sleep 1m
+    if !g:matchup_matchparen_deferred
+          \ && exists('*state') && state('s') ==# ''
+      sleep 1m
+    endif
   endif
 
   " use b:match_ignorecase
@@ -658,15 +759,19 @@ function! s:get_matching_delims(down, stopline) dict " {{{1
   let l:open = l:ic . l:open
   let l:close = l:ic . l:close
 
-  let [l:lnum_corr, l:cnum_corr] = searchpairpos(l:open, '', l:close,
-        \ 'n'.l:flags, l:skip, l:stopline, matchup#perf#timeout())
+  " handle 'same' matches (TODO refactor to separate parser)
+  if l:open == l:close
+    let [l:lnum_corr, l:cnum_corr] = searchpos(l:open,
+          \ 'n'.l:flags, l:stopline, matchup#perf#timeout()) " , l:skip)
+  else
+    let [l:lnum_corr, l:cnum_corr] = searchpairpos(l:open, '', l:close,
+          \ 'n'.l:flags, l:skip, l:stopline, matchup#perf#timeout())
+  endif
 
   call matchup#perf#toc('get_matching_delims', 'initial_pair')
 
   " if nothing found, bail immediately
   if l:lnum_corr == 0
-    " reset ignorecase (defunct)
-
     return [['', 0, 0]]
   endif
 
@@ -676,25 +781,28 @@ function! s:get_matching_delims(down, stopline) dict " {{{1
     let l:re = s:process_hlend(l:re, -1)
   endif
 
-  " get the match and groups
+  " get the corresponding match and (additional) groups
   let l:has_zs = self.regextwo.extra_info.has_zs
   let l:re_anchored = l:ic . s:anchor_regex(l:re, l:cnum_corr, l:has_zs)
+
   let l:matches = matchlist(getline(l:lnum_corr), l:re_anchored)
   let l:match_corr = l:matches[0]
 
-  " reset ignorecase (defunct)
-
   " store these in these groups
   if a:down
-    " let l:id = len(self.regextwo.mid_list)+1
-    " for [l:from, l:to] in items(self.regextwo.grp_renu[l:id])
-    "   let self.groups[l:to] = l:matches[l:from]
-    " endfor
+    let l:id = len(self.regextwo.mid_list) + 1
+    for [l:from, l:to] in items(get(self.regextwo.grp_renu, l:id, {}))
+      if !has_key(self.groups, l:to) && !empty(l:matches[l:from])
+        let self.groups[l:to] = l:matches[l:from]
+      endif
+    endfor
   else
-    for l:to in range(1,9)
+    for l:to in keys(self.regextwo.need_grp)
       if !has_key(self.groups, l:to) && !empty(l:matches[l:to])
+        " TODO mark context
         let self.groups[l:to] = l:matches[l:to]
       endif
+      " let self.groups[0] = l:matches[0]
     endfor
   endif
 
@@ -705,7 +813,7 @@ function! s:get_matching_delims(down, stopline) dict " {{{1
   let l:mids = matchup#delim#fill_backrefs(l:mids, self.groups, 1)
 
   " if there are no mids, we're done
-  if empty(l:mids)
+  if empty(l:mids) || g:matchup_delim_nomids
     return [[l:match_corr, l:lnum_corr, l:cnum_corr]]
   endif
 
@@ -725,7 +833,7 @@ function! s:get_matching_delims(down, stopline) dict " {{{1
     if matchup#perf#timeout_check() | break | endif
 
     let [l:lnum, l:cnum] = searchpairpos(l:open, l:mids, l:close,
-      \ l:flags, l:skip, l:lnum_corr, matchup#perf#timeout())
+          \ l:flags, l:skip, l:lnum_corr, matchup#perf#timeout())
     if l:lnum <= 0 | break | endif
 
     if a:down
@@ -738,12 +846,14 @@ function! s:get_matching_delims(down, stopline) dict " {{{1
 
     let l:re_anchored = s:anchor_regex(l:re, l:cnum, l:has_zs)
     let l:matches = matchlist(getline(l:lnum), l:re_anchored)
+    if empty(l:matches)
+      " this should never happen
+      continue
+    endif
     let l:match = l:matches[0]
 
     call add(l:list, [l:match, l:lnum, l:cnum])
   endwhile
-
-  " reset ignorecase (defunct)
 
   call add(l:list, [l:match_corr, l:lnum_corr, l:cnum_corr])
 
@@ -776,12 +886,39 @@ function! matchup#delim#skip_default()
         \ ? !s:invert_skip : s:invert_skip
 endfunction
 
+""
+" regular skip expression at cursor
 function! matchup#delim#skip0()
   let s:eff_curpos = [line('.'), col('.')]
   execute 'return' (s:invert_skip ? '!(' : '(') b:matchup_delim_skip ')'
 endfunction
 
+""
+" advanced mid/syntax skip when found in midmap
+" {val} is a 2 element array of allowed [syntax, words]
+" {def} is the fallback skip expression
+function! matchup#delim#skip1(val, def)
+  if getline('.')[col('.')-1:] =~# '^'.a:val[1]
+    return eval(a:def)
+  endif
+  let l:s = synIDattr(synID(line('.'),col('.'), 0), 'name')
+  return l:s !~# a:val[0] || eval(a:def)
+endfunction
+
+""
+" advanced mid/syntax skip when word is not in midmap
+" {strike} pattern of disallowed mid words
+" {def} is the fallback skip expression
+function! matchup#delim#skip2(strike, def)
+  return getline('.')[col('.')-1:] =~# '^' . a:strike || eval(a:def)
+endfunction
+
 let s:invert_skip = 0
+
+function! matchup#delim#set_invert_skip(val) abort
+  let s:invert_skip = a:val
+endfunction
+
 let s:eff_curpos = [1, 1]
 
 " effective column/line
@@ -799,7 +936,7 @@ endfunction
 
 " }}}1
 
-function! matchup#delim#fill_backrefs(re, groups, warn) " {{{1
+function! matchup#delim#fill_backrefs(re, groups, warn) abort " {{{1
   return substitute(a:re, g:matchup#re#backref,
         \ '\=s:get_backref(a:groups, submatch(1), a:warn)', 'g')
         " \ '\=get(a:groups, submatch(1), "")', 'g')
@@ -845,30 +982,22 @@ endfunction
 " initialize script variables
 let s:stopline = get(g:, 'matchup_delim_stopline', 1500)
 
-let s:sidedict = {
-      \ 'open'     : ['open'],
-      \ 'mid'      : ['mid'],
-      \ 'close'    : ['close'],
-      \ 'both'     : ['close', 'open'],
-      \ 'both_all' : ['close', 'mid', 'open'],
-      \ 'open_mid' : ['mid', 'open'],
-      \}
-
-let s:basetypes = {
-      \ 'delim_tex': {
-      \   'parser'       : function('s:parser_delim_new'),
-      \   'get_matching' : function('s:get_matching_delims'),
+let s:engines = {
+      \ 'classic': {
+      \   'get_delim'     : function('s:get_delim'),
+      \   'get_matching'  : function('s:get_matching_delims'),
+      \   'parsers': {
+      \     'all'       : [ function('s:parser_delim_new'), ],
+      \     'delim_all' : [ function('s:parser_delim_new'), ],
+      \     'delim_tex' : [ function('s:parser_delim_new'), ],
+      \   },
+      \ },
+      \ 'tree_sitter': {
+      \   'get_delim'     : function('matchup#ts_engine#get_delim'),
+      \   'get_matching'  : function('matchup#ts_engine#get_matching'),
       \ },
       \}
-
-let s:types = {
-      \ 'all'       : [ s:basetypes.delim_tex ],
-      \ 'delim_all' : [ s:basetypes.delim_tex ],
-      \ 'delim_tex' : [ s:basetypes.delim_tex ],
-      \}
-
 
 let &cpo = s:save_cpo
 
 " vim: fdm=marker sw=2
-

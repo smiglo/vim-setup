@@ -76,13 +76,9 @@ function! s:bash()
   return s:bash
 endfunction
 
-function! s:escape_for_bash(path)
-  if !s:is_win
-    return fzf#shellescape(a:path)
-  endif
-
+function! s:bash_path(path)
   if !exists('s:is_linux_like_bash')
-    call system(s:bash . ' -c "ls /mnt/[A-Za-z]"')
+    call system(s:bash() . ' -c "ls /mnt/[A-Za-z]"')
     let s:is_linux_like_bash = v:shell_error == 0
   endif
 
@@ -91,10 +87,26 @@ function! s:escape_for_bash(path)
     let path = substitute(path, '^\([A-Z]\):', '/mnt/\L\1', '')
   endif
 
-  return escape(path, ' ')
+  return path
 endfunction
 
-let s:min_version = '0.53.0'
+" For use inside a bash command string
+function! s:escape_for_bash(path)
+  if !s:is_win
+    return fzf#shellescape(a:path)
+  endif
+  return "'" . substitute(s:bash_path(a:path), "'", "'\\\\''", 'g') . "'"
+endfunction
+
+" For an argument to bash.exe, parsed by cmd.exe and the Windows runtime
+function! s:escape_for_bash_exe(path)
+  if !s:is_win
+    return fzf#shellescape(a:path)
+  endif
+  return '"' . s:bash_path(a:path) . '"'
+endfunction
+
+let s:min_version = '0.63.0'
 let s:is_win = has('win32') || has('win64')
 let s:is_wsl_bash = s:is_win && (exepath('bash') =~? 'Windows[/\\]system32[/\\]bash.exe$')
 let s:layout_keys = ['window', 'up', 'down', 'left', 'right']
@@ -201,7 +213,7 @@ function! fzf#vim#with_preview(...)
       let $WSLENV = 'MSWINHOME/u:'.$WSLENV
     endif
   endif
-  let preview_cmd = s:bash() . ' ' . s:escape_for_bash(s:bin.preview)
+  let preview_cmd = s:bash() . ' ' . s:escape_for_bash_exe(s:bin.preview)
   if len(placeholder)
     let preview += ['--preview', preview_cmd.' '.placeholder]
   end
@@ -233,17 +245,54 @@ function! s:reverse_list(opts)
   return a:opts
 endfunction
 
+" Call fzf#wrap with g:fzf_action temporarily replaced by a:actions, restoring
+" it afterwards. fzf#wrap derives --expect from g:fzf_action, so this controls
+" which keys are bound for a given command.
+function! s:wrap_with_action(actions, ...)
+  let had_action = exists('g:fzf_action')
+  let saved_action = had_action ? g:fzf_action : 0
+  let g:fzf_action = a:actions
+  try
+    return call('fzf#wrap', a:000)
+  finally
+    if had_action
+      let g:fzf_action = saved_action
+    else
+      unlet g:fzf_action
+    endif
+  endtry
+endfunction
+
 function! s:wrap(name, opts, bang)
   " fzf#wrap does not append --expect if sink or sink* is found
   let opts = copy(a:opts)
+  " `_paste` opts in to the paste key (s:paste_key()). Sink-less commands have it
+  " dispatched by the base s:common_sink; custom-sink commands keep the key in
+  " --expect and project the selection themselves. Skip it when the current
+  " buffer cannot be modified, as there is nothing to paste into.
+  let paste = get(opts, '_paste', 0) && &modifiable
+  silent! call remove(opts, '_paste')
   let options = ''
   if has_key(opts, 'options')
     let options = type(opts.options) == s:TYPE.list ? join(opts.options) : opts.options
   endif
+  let action = get(g:, 'fzf_action', s:default_action)
   if options !~ '--expect' && has_key(opts, 'sink*')
     let Sink = remove(opts, 'sink*')
-    let wrapped = fzf#wrap(a:name, opts, a:bang)
+    " A custom sink routes the pressed key through s:action_for, which only
+    " honors string actions. Expose only the string actions so that funcref
+    " actions are not bound here. When the command opts in to paste, keep the
+    " paste key so the sink can handle it.
+    let actions = filter(copy(action), 'type(v:val) == s:TYPE.string')
+    if paste
+      let actions[s:paste_key()] = ''
+    endif
+    let wrapped = s:wrap_with_action(actions, a:name, opts, a:bang)
     let wrapped['sink*'] = Sink
+  elseif paste
+    " Sink-less command: let the base s:common_sink dispatch the paste funcref.
+    let actions = extend(copy(action), {s:paste_key(): function('fzf#vim#paste')})
+    let wrapped = s:wrap_with_action(actions, a:name, opts, a:bang)
   else
     let wrapped = fzf#wrap(a:name, opts, a:bang)
   endif
@@ -315,6 +364,30 @@ for s:color_name in keys(s:ansi)
         \ "endfunction"
 endfor
 
+" Keys in a:taken are already bound by this run, so they are left out of the
+" defaults. Enter is fzf's accept rather than a g:fzf_action entry, so taking
+" it over would otherwise list it twice, as Show and as Open
+function! s:build_hint(entries, defaults, taken)
+  let entries = copy(a:entries)
+  let keys = []
+  let actions = get(g:, 'fzf_action', s:default_action)
+  if a:defaults
+    if index(a:taken, 'enter') < 0
+      call add(entries, ['Enter', 'Open'])
+    endif
+    for [key, name, label] in [['ctrl-x', 'C-X', 'HSplit'], ['ctrl-v', 'C-V', 'VSplit'], ['ctrl-t', 'C-T', 'Tab']]
+      let Cmd = get(actions, key, '')
+      if index(a:taken, key) < 0 && type(Cmd) == s:TYPE.string && Cmd ==# s:default_action[key]
+        call add(entries, [name, label])
+      endif
+    endfor
+  endif
+  for entry in entries
+    call add(keys, s:magenta(entry[0], 'Special').' '.entry[1])
+  endfor
+  return join(keys, '  ')
+endfunction
+
 function! s:buflisted()
   return filter(range(1, bufnr('$')), 'buflisted(v:val) && getbufvar(v:val, "&filetype") != "qf"')
 endfunction
@@ -339,17 +412,181 @@ function! s:fzf(name, opts, extra)
   let extra  = copy(extra)
   let eopts  = has_key(extra, 'options') ? remove(extra, 'options') : ''
   let merged = extend(copy(a:opts), extra)
+  " Global fzf options
+  call s:merge_opts(merged, s:conf('options', []))
+
   call s:merge_opts(merged, eopts)
-  return fzf#run(s:wrap(a:name, merged, bang))
+
+  " Command-level fzf options
+  call s:merge_opts(merged, s:conf(a:name.'_options', []))
+
+  let fifo = s:add_hints(merged, bang)
+  let ok = 0
+  try
+    let result = fzf#run(s:wrap(a:name, merged, bang))
+    let ok = 1
+    return result
+  finally
+    " Nothing calls 'exit' if the run never started
+    if !ok && !empty(fifo)
+      call fzf#vim#ipc#stop(fifo)
+    endif
+  endtry
 endfunction
 
 let s:default_action = {
-  \ 'ctrl-t': 'tab split',
-  \ 'ctrl-x': 'split',
-  \ 'ctrl-v': 'vsplit' }
+      \ 'ctrl-t': 'tab split',
+      \ 'ctrl-x': 'split',
+      \ 'ctrl-v': 'vsplit' }
+
+" Key that pastes the selected items into the current buffer instead of opening
+" them. Commands opt in by setting `_paste` on the spec (see s:wrap), and their
+" sink projects each selected entry to the text to paste before calling
+" fzf#vim#paste(). Configurable via g:fzf_vim.paste_key.
+function! s:paste_key()
+  return s:conf('paste_key', 'alt-enter')
+endfunction
+
+" Key that opens the current entry in the window fzf was started from and
+" leaves fzf open, labelled 'Show' in the footer to set it apart from
+" 'Enter Open', which opens it and closes fzf. Commands opt in by setting
+" `_show` on the spec (see s:add_hints). Configurable via g:fzf_vim.show_key,
+" and set to an empty string to turn the key off.
+function! s:show_key()
+  return s:conf('show_key', 'ctrl-o')
+endfunction
+
+" fzf spells many events more than one way. Only the ones that can collide
+" with a key fzf.vim binds by default are worth canonicalizing
+let s:key_aliases = {'return': 'enter', 'alt-return': 'alt-enter'}
+
+" A key can be a comma-separated list, which fzf binds to every key in it.
+" fzf escapes 'alt-,' before splitting on the comma, so do the same. It also
+" lowercases a key name before matching it, except for 'alt-X' and a bare
+" character, where it takes the rune as typed, so fold the same ones here and
+" the comparisons below agree with fzf
+function! s:split_keys(keys)
+  let sep = nr2char(1)
+  let keys = map(split(substitute(a:keys, '\c\(alt-\),', '\1'.sep, 'g'), ','),
+        \ 'substitute(v:val, sep, ",", "g")')
+  " 'alt-X' keeps X as typed but not its prefix, so fold only the prefix there
+  call map(keys, 'strchars(v:val) == 1 ? v:val
+        \ : v:val =~? "^alt-.$" ? "alt-".v:val[4:] : tolower(v:val)')
+  return map(keys, 'get(s:key_aliases, v:val, v:val)')
+endfunction
+
+" 'ctrl-alt-x' -> 'C-A-X' and 'double-click' -> 'Dbl-Click', to match the
+" other footer labels. Only the first key of a list is labelled, so that an
+" alternative like 'double-click' does not crowd the footer with a name
+" several times the width of the others
+function! s:key_label(keys)
+  let key = get(s:split_keys(a:keys), 0, '')
+  " fzf takes the rune of 'alt-X' and a bare character as typed, so the label
+  " has to keep its case or it names a key that is not the one bound
+  let rune = strchars(key) == 1 || key =~# '^alt-.$' ? matchstr(key, '.$') : ''
+  let label = substitute(key, '\c\<ctrl-', 'C-', 'g')
+  let label = substitute(label, '\c\<alt-',    'A-', 'g')
+  let label = substitute(label, '\c\<shift-',  'S-', 'g')
+  let label = substitute(label, '\c\<double-', 'Dbl-', 'g')
+  " A single character reads better uppercased and a name capitalized, as in
+  " 'C-X' and 'Enter'
+  let label = substitute(label, '\a\+',
+        \ '\=len(submatch(0)) == 1 ? toupper(submatch(0))
+        \   : toupper(submatch(0)[0]).tolower(submatch(0)[1:])', 'g')
+  return empty(rune) ? label : substitute(label, '.$', '\=rune', '')
+endfunction
+
+" Insert the given items into the current buffer. The first item is inserted
+" after the cursor (so that it works even at the end of the line); a single
+" space is added before it when the preceding text does not already end with a
+" whitespace. Remaining items are appended on the following lines, preserving
+" their leading whitespace so that copied blocks keep their indentation. When
+" pasting after some text, the first item's leading whitespace is stripped.
+function! fzf#vim#paste(items) abort
+  if empty(a:items)
+    return
+  endif
+  if !&modifiable
+    return s:warn('Cannot paste into a nomodifiable buffer')
+  endif
+  let line = getline('.')
+  " col('.') is the first byte of the character under the cursor. Skip the
+  " whole character so that a multibyte character is not split in half.
+  let cursor = col('.') - 1
+  let idx = empty(line) ? 0 : cursor + strlen(matchstr(line, '.', cursor))
+  let head = strpart(line, 0, idx)
+  let tail = strpart(line, idx)
+  let pad = (!empty(head) && head !~ '\s$') ? ' ' : ''
+  let first = empty(head) ? a:items[0] : substitute(a:items[0], '^\s*', '', '')
+  let first = pad . first
+  call setline('.', head . first . tail)
+  call cursor(line('.'), idx + strlen(first))
+  if len(a:items) > 1
+    call append(line('.'), a:items[1:])
+  endif
+endfunction
+
+" True when the selected lines (as passed to a sink*) request a paste.
+function! s:is_paste(lines)
+  return get(a:lines, 0, '') ==# s:paste_key()
+endfunction
+
+" Drop the first `count` whitespace-separated columns from `line` and return
+" the rest, stripped. Used to extract the line text from formatted entries
+" (e.g. Marks: `mark line col text`, Changes: `buf offset line col text`).
+function! s:rest_after_columns(line, count)
+  let rest = a:line
+  for _ in range(a:count)
+    let rest = substitute(rest, '^\s*\S\+', '', '')
+  endfor
+  return s:strip(rest)
+endfunction
 
 function! s:execute_silent(cmd)
   silent keepjumps keepalt execute a:cmd
+endfunction
+
+" A tag address can be any Ex command, and a tags file can come from an
+" untrusted source, so run it in a sandbox as a builtin tag jump does. ':sandbox'
+" as a modifier only covers the command up to the first '|', so hand the address
+" to ':execute', which keeps all of it inside the sandbox
+function! s:execute_tag_address(excmd)
+  silent keepjumps keepalt sandbox execute a:excmd
+endfunction
+
+" The same, as a command for a win_execute() list
+function! s:sandboxed(cmd)
+  return 'sandbox execute '.string(a:cmd)
+endfunction
+
+" Address of a tag, given the rest of the line after the file name, or, with
+" 'whole' off, the address field alone as :BTags reads it. Only the forms a tags
+" file is meant to hold, a line number and a search pattern, chained with ';' for
+" '--excmd=combine' and cut at the ';"' terminator as Vim's find_extra() does.
+" Returns an empty string for anything else, which is then not run.
+"
+" A pattern holding a tab reaches :BTags cut short. Where earlier parts parsed,
+" keep those, since a line number beats half a pattern. A fragment on its own is
+" an address only where the whole line is in hand, as in a helptags file, whose
+" '/*:Ag*' carries no terminator. ctags always terminates, so on the field alone
+" a fragment is the cut, and it would match some other line. Running to the end
+" of the line it takes any '|' or ';' with it, so it cannot chain a command.
+let s:tag_address_part = '\%(\d\+\|/\%(\\.\|[^/\\]\)*/\|?\%(\\.\|[^?\\]\)*?\)'
+let s:tag_address_open = '\%(/\%(\\.\|[^/\\\t]\)*\|?\%(\\.\|[^?\\\t]\)*\)'
+function! s:tag_address(rest, whole)
+  " :BTags aligns its columns, so its field arrives padded, and a tags file with
+  " CRLF endings leaves a carriage return, which s:strip() keeps
+  let rest = substitute(a:rest, '^[ \t\r]*\|[ \t\r]*$', '', 'g')
+  let chain = '^'.s:tag_address_part.'\%(;'.s:tag_address_part.'\)*'
+  let address = matchstr(rest, chain.'\ze\%(;"\|$\)')
+  if !empty(address)
+    return address
+  endif
+  let address = matchstr(rest, chain.'\ze;[/?]')
+  if !empty(address)
+    return address
+  endif
+  return a:whole ? matchstr(rest, '^'.s:tag_address_open.'\ze\%(\t\|$\)') : ''
 endfunction
 
 " [key, [filename, [stay_on_edit: 0]]]
@@ -365,7 +602,7 @@ function! s:action_for(key, ...)
   " errors. e.g. E471: Argument required: tab drop
   if !a:0
     if !edit
-      normal! m'
+      call setpos("''", getpos('.'))
       silent! call s:execute_silent(cmd)
     endif
   else
@@ -374,7 +611,7 @@ function! s:action_for(key, ...)
     " instructed to stay on the current buffer.
     let stay = edit && (a:0 > 1 && a:2 || fnamemodify(a:1, ':p') ==# expand('%:p'))
     if !stay
-      normal! m'
+      call setpos("''", getpos('.'))
       call s:execute_silent((len(cmd) ? cmd : 'edit').' '.s:escape(a:1))
     endif
   endif
@@ -442,6 +679,334 @@ function! s:shortpath()
   return empty(short) ? '~'.slash : short . (short =~ escape(slash, '\').'$' ? '' : slash)
 endfunction
 
+" Nothing to do when the window already shows the file, and re-editing it
+" would reload it and lose the cursor. 'hide' so that an unmodifiable or
+" modified buffer does not turn the key into a no-op with E37 behind fzf.
+function! s:edit_cmds(winid, path)
+  let bufnr = winbufnr(a:winid)
+  if bufnr > 0 && fnamemodify(bufname(bufnr), ':p') ==# fnamemodify(a:path, ':p')
+    return []
+  endif
+  return ['keepalt keepjumps hide edit '.s:escape(a:path)]
+endfunction
+
+" :edit raises the swap dialog before it throws, and a dialog from this
+" callback is invisible behind fzf and swallows the next keys. Refuse the
+" file instead and leave the real prompt to the sink.
+function! s:swap_abort()
+  let s:swap_clash = expand('<afile>')
+  let v:swapchoice = 'q'
+endfunction
+
+" The buffer number starts the third tab separated field. Matching the whole
+" line would find brackets in the path first, as in 'log[12].txt'
+function! s:buffer_number(line)
+  return matchstr(get(split(a:line, "\t", 1), 2, ''), '\[\zs[0-9]*\ze\]')
+endfunction
+
+" fzf#run restores the working directory while fzf runs and only re-applies
+" 'dir' for the sink, so a relative entry has to be resolved here
+function! s:in_dir(dir, path) abort
+  if empty(a:dir) || a:path =~# '^/' || a:path =~# '^\a:[\\/]'
+    return a:path
+  endif
+  " fnamemodify(), not expand(), which globs and runs backticks in a directory
+  " name. This is the normalization fzf#run applies to 'dir' itself
+  let dir = fnamemodify(a:dir, ':p')
+  let path = dir.(dir =~# '/$' ? '' : '/').a:path
+  " :History reports a path under the home directory as '~/...', which
+  " filereadable does not expand. Other commands can emit a relative path
+  " under a directory named '~', so prefer that reading when it exists
+  if a:path =~# '^\~' && !filereadable(path) && !isdirectory(path)
+    return fnamemodify(a:path, ':p')
+  endif
+  return path
+endfunction
+
+" Shows the entry without closing fzf. The callback can fire while the fzf
+" window is current, so the entry goes to the window fzf was started from.
+" Scopes the options s:goto_entry needs, which every early return has to
+" restore, hence the split.
+function! s:show_entry(winid, bufnr, dir, kind, entry) abort
+  " Undo the newline escaping the binding applies
+  let entry = substitute(a:entry, nr2char(1), "\n", 'g')
+  if empty(entry)
+    return
+  endif
+  " 'acd' would move the cwd on the first open, and s:ag_to_qf resolves a
+  " relative match against it. Tag addresses are searched with the settings
+  " s:tags_sink uses.
+  let [magic, wrapscan, acd, ic] = [&magic, &wrapscan, &acd, &ignorecase]
+  let &acd = 0
+  if a:kind ==# 'tags' || a:kind ==# 'btags'
+    let [&magic, &wrapscan, &ignorecase] = [0, 1, 0]
+  endif
+  try
+    call s:goto_entry(a:winid, a:bufnr, a:dir, a:kind, entry)
+  finally
+    let [&magic, &wrapscan, &acd, &ignorecase] = [magic, wrapscan, acd, ic]
+  endtry
+endfunction
+
+" Parses the entry the way that command's sink does and moves the window to
+" it. Runs with the options s:show_entry set.
+function! s:goto_entry(winid, bufnr, dir, kind, entry) abort
+  let entry = a:entry
+  if a:kind ==# 'gitstatus'
+    " ' M path', '?? path', or a rename reported as 'old -> new'
+    let entry = substitute(entry[3:], '.* -> ', '', '')
+  endif
+  if a:kind ==# 'buffer'
+    let bufnr = s:buffer_number(entry)
+    if empty(bufnr)
+      return
+    endif
+    let cmds = ['keepalt keepjumps hide buffer '.bufnr]
+  elseif a:kind ==# 'lines'
+    " bufnr, name, line number, text
+    let chunks = split(entry, "\t", 1)
+    if len(chunks) < 3 || !bufexists(str2nr(chunks[0]))
+      return
+    endif
+    let cmds = ['keepalt keepjumps hide buffer '.str2nr(chunks[0]),
+          \ 'keepjumps '.str2nr(chunks[2]), 'normal! ^zvzz']
+  elseif a:kind ==# 'blines'
+    " line number, text, in the buffer the run started from, which the window
+    " can have left while fzf was open
+    let lnum = str2nr(split(entry, "\t", 1)[0])
+    if lnum <= 0 || !bufexists(a:bufnr)
+      return
+    endif
+    let cmds = ['keepalt keepjumps hide buffer '.a:bufnr,
+          \ 'keepjumps '.lnum, 'normal! ^zvzz']
+  elseif a:kind ==# 'tags'
+    let parts = split(entry, '\t\zs')
+    if len(parts) < 3
+      return
+    endif
+    let excmd = s:tag_address(join(parts[2:-2], '')[:-2], 1)
+    if empty(excmd)
+      return s:warn('Unsupported tag address: '.s:strip(parts[0]))
+    endif
+    let relpath = parts[1][:-2]
+    let path = relpath =~ (s:is_win ? '^[A-Z]:\' : '^/')
+          \ ? relpath : join([fnamemodify(parts[-1], ':h'), relpath], '/')
+    " fnamemodify(), not expand(), which runs backticks in the name a tags file
+    " gives, as s:in_dir says
+    let path = fnamemodify(path, ':p')
+    if !filereadable(path)
+      return
+    endif
+    let cmds = s:edit_cmds(a:winid, path)
+          \ + [s:sandboxed('keepjumps '.excmd), 'normal! ^zvzz']
+  elseif a:kind ==# 'btags'
+    let parts = split(entry, "\t")
+    if len(parts) < 3 || !bufexists(a:bufnr)
+      return
+    endif
+    let excmd = s:tag_address(parts[2], 0)
+    if empty(excmd)
+      return s:warn('Unsupported tag address: '.s:strip(parts[0]))
+    endif
+    let cmds = ['keepalt keepjumps hide buffer '.a:bufnr,
+          \ s:sandboxed('keepjumps '.excmd), 'normal! zvzz']
+  elseif a:kind ==# 'marks'
+    " A lowercase mark is local to the buffer the run started on
+    let mark = matchstr(entry, '^\s*\zs\S')
+    if empty(mark) || !bufexists(a:bufnr)
+      return
+    endif
+    let cmds = ['keepalt keepjumps hide buffer '.a:bufnr,
+          \ 'keepalt keepjumps hide normal! `'.mark.'zvzz']
+  elseif a:kind ==# 'changes'
+    " buffer, offset, line, column, text
+    let parts = split(entry)
+    if len(parts) < 4 || !bufexists(str2nr(parts[0]))
+      return
+    endif
+    " The offset forms are relative to the current position, so use the
+    " recorded position instead and stay idempotent across presses
+    let cmds = ['keepalt keepjumps hide buffer '.str2nr(parts[0]),
+          \ printf('keepjumps call cursor(%d, %d)', str2nr(parts[2]), str2nr(parts[3])),
+          \ 'normal! zvzz']
+  elseif a:kind ==# 'commit'
+    " Resolve the sha against the buffer the run started on, since the
+    " callback can fire while an fzf terminal is current, which is in no
+    " repository. Naming a buffer costs the working directory fallback
+    " FugitiveGitDir makes on its own, so fall back here instead
+    let sha = matchstr(entry, '[0-9a-f]\{7,40}')
+    if empty(sha) || !exists('*FugitiveFind')
+      return
+    endif
+    let gitdir = FugitiveGitDir(a:bufnr)
+    if empty(gitdir) && exists('*FugitiveExtractGitDir')
+      let gitdir = FugitiveExtractGitDir(a:dir)
+    endif
+    try
+      let path = FugitiveFind(sha, gitdir)
+    catch
+      return
+    endtry
+    let cmds = s:edit_cmds(a:winid, path)
+  elseif a:kind ==# 'grep'
+    " A multi-line match arrives whole, and s:ag_to_qf reads the first line
+    try
+      let entry = s:ag_to_qf(entry)
+    catch
+      return
+    endtry
+    " A continuation line can still parse, e.g. 'timeout: 30' yields a line
+    " number and a filename that does not exist
+    if empty(get(entry, 'lnum', '')) || !filereadable(s:in_dir(a:dir, get(entry, 'filename', '')))
+      return
+    endif
+    let cmds = s:edit_cmds(a:winid, s:in_dir(a:dir, entry.filename))
+          \ + ['keepjumps '.entry.lnum]
+    if has_key(entry, 'col')
+      call add(cmds, printf('call cursor(0, %d)', entry.col))
+    endif
+    call add(cmds, 'normal! zvzz')
+  else
+    let path = s:in_dir(a:dir, entry)
+    " :Locate and a custom source can return a directory, which the sink opens
+    if !filereadable(path) && !isdirectory(path)
+      return
+    endif
+    let cmds = s:edit_cmds(a:winid, path)
+  endif
+
+  " fzf#run opens its own tabpage for a layout it cannot split, and s:can_show
+  " cannot tell in advance without copying that decision out of the plugin.
+  " Say so rather than doing nothing. win_id2tabwin() reports 0 for a closed
+  " window as well as for one on another tabpage
+  let [tab, win] = win_id2tabwin(a:winid)
+  if !win
+    call s:warn('The window fzf started from is gone')
+    return
+  endif
+  if tab != tabpagenr()
+    call s:warn('Cannot show the entry from another tab page')
+    return
+  endif
+
+  let s:swap_clash = ''
+  augroup fzf_vim_peek
+    autocmd!
+    autocmd SwapExists * call s:swap_abort()
+  augroup END
+  try
+    call win_execute(a:winid, cmds)
+    redraw
+  catch
+    " s:callback ignores E325 for the same reason, and redraw would wipe this
+    if stridx(v:exception, ':E325:') < 0
+      call s:warn(v:exception)
+    endif
+  finally
+    autocmd! fzf_vim_peek
+  endtry
+  if !empty(s:swap_clash)
+    call s:warn('Swap file exists: '.fnamemodify(s:swap_clash, ':t'))
+  endif
+endfunction
+
+" Whether the show key can be offered for this run. Decided from the merged
+" spec, since the layout can arrive with the per-call spec, and a bang puts
+" fzf on its own tabpage where the window we would open in is not visible.
+function! s:can_show(spec, bang, key, claimed) abort
+  " Older fzf blocks Vim in popup and fullscreen modes, so the callback would
+  " only run after fzf exits, overriding whatever was selected. fzf#run is
+  " only asynchronous when it has a terminal to put fzf in, and win32unix
+  " without winpty falls back to a blocking run. Windows has no printf.
+  if get(g:, 'loaded_fzf', 0) < 20260821 || !exists('*win_execute') || a:bang
+        \ || !(has('nvim-0.2.1') || (has('terminal') && has('patch-8.0.995')))
+        \ || has('win32unix') || s:is_win
+    return 0
+  endif
+  " Checked here so that ipc#start cannot warn on every invocation
+  if !executable('mkfifo') || (!exists('*job_start') && !exists('*jobstart'))
+    return 0
+  endif
+  " fzf matches --expect before the key bindings, so an action or the paste
+  " key would win over ours, and a key the command binds itself would win by
+  " coming later in the options. All three need the same folding as the show
+  " key before they compare, and any one of the list losing disables all of
+  " them, so that the footer cannot advertise a key that does nothing
+  let actions = []
+  for name in keys(get(g:, 'fzf_action', s:default_action))
+    call extend(actions, s:split_keys(name))
+  endfor
+  let paste = s:split_keys(s:paste_key())
+  for key in s:split_keys(a:key)
+    if index(actions, key) >= 0 || index(paste, key) >= 0 || index(a:claimed, key) >= 0
+      return 0
+    endif
+  endfor
+
+  " 'enew' leaves no other window, and a tab layout puts fzf on a tabpage of
+  " its own, where the window we would open in is not visible
+  " s:layout_keys here is the subset this script strips, so spell out the full
+  " set; a spec with 'tmux' must not fall back to g:fzf_layout
+  let keys = ['window', 'popup', 'tmux', 'up', 'down', 'left', 'right']
+  let layout = empty(filter(keys, 'has_key(a:spec, v:val)'))
+        \ ? get(g:, 'fzf_layout', {}) : a:spec
+  " empty(), not exists(), which is true for a variable set to an empty string.
+  " fzf reads the values, so 'TMUX= vim' is not in tmux as far as it is concerned
+  if (has_key(layout, 'tmux') || has_key(layout, 'popup'))
+        \ && empty($TMUX) && empty($ZELLIJ)
+    return 0
+  endif
+
+  let window = get(layout, 'window', '')
+  return type(window) != s:TYPE.string
+        \ || window !~# '\<enew\>\|tabnew\|tabedit\|\<tab\>'
+endfunction
+
+" Installs the show key binding and the key hint footer. '_show' names the entry
+" kind, '_hint' opts in to the footer and carries the command's own keys as
+" [label, description] or [label, description, keys]. The fzf key names in
+" 'keys' are what the show key is checked against, since the label cannot be.
+" Returns the fifo of the ipc channel it started, so the caller can stop it if
+" the run never reaches 'exit'
+function! s:add_hints(spec, bang) abort
+  let started = ''
+  let taken = []
+  let kind = s:pluck(a:spec, '_show', '')
+  let entries = s:pluck(a:spec, '_hint', 0)
+  let claimed = []
+  if type(entries) == s:TYPE.list
+    for entry in entries
+      for name in get(entry, 2, [])
+        call extend(claimed, s:split_keys(name))
+      endfor
+    endfor
+  endif
+  let key = s:show_key()
+  if !empty(kind) && !empty(key) && s:can_show(a:spec, a:bang, key, claimed)
+    let dir = get(a:spec, 'dir', '')
+    let fifo = fzf#vim#ipc#start(function('s:show_entry',
+          \ [win_getid(), bufnr(''), empty(dir) ? getcwd() : dir, kind]))
+    if !empty(fifo)
+      " Wrap an 'exit' the spec already carries. call() drops the dict of a
+      " dict function, so the wrapped ones are partials
+      let Exit = get(a:spec, 'exit', 0)
+      let a:spec.exit = { code -> [fzf#vim#ipc#stop(fifo),
+            \ type(Exit) == s:TYPE.funcref ? call(Exit, [code]) : 0] }
+      " The fifo is read a line at a time, but an entry can contain a newline
+      " where the source is NUL separated, as ':GFiles' is. Swap it for a
+      " byte no path is going to hold and put it back in s:show_entry
+      call s:prepend_opts(a:spec, ['--bind', key.':execute-silent:{ printf ''%s'' {} | tr ''\n'' ''\1''; echo; } > '.fzf#shellescape(fifo)])
+      let entries = [[s:key_label(key), 'Show']] + (type(entries) == s:TYPE.list ? entries : [])
+      let started = fifo
+      let taken = s:split_keys(key)
+    endif
+  endif
+  if type(entries) == s:TYPE.list
+    call s:prepend_opts(a:spec, ['--footer', s:build_hint(entries, 1, taken)])
+  endif
+  return started
+endfunction
+
 function! fzf#vim#files(dir, ...)
   let args = {}
   if !empty(a:dir)
@@ -455,7 +1020,10 @@ function! fzf#vim#files(dir, ...)
     let dir = s:shortpath()
   endif
 
-  let args.options = ['-m', '--prompt', strwidth(dir) < &columns / 2 - 20 ? dir : '> ']
+  let args.options = ['--scheme', 'path', '-m', '--prompt', strwidth(dir) < &columns / 2 - 20 ? dir : '> ']
+  let args._paste = 1
+  let args._show = 'file'
+  let args._hint = []
   call s:merge_opts(args, s:conf('files_options', []))
   return s:fzf('files', args, a:000)
 endfunction
@@ -473,6 +1041,10 @@ function! s:line_handler(lines)
     let chunks = split(line, "\t", 1)
     call add(qfl, {'bufnr': str2nr(chunks[0]), 'lnum': str2nr(chunks[2]), 'text': join(chunks[3:], "\t")})
   endfor
+
+  if s:is_paste(a:lines)
+    return fzf#vim#paste(map(copy(qfl), 's:rstrip(v:val.text)'))
+  endif
 
   call s:action_for(a:lines[0])
   if !s:fill_quickfix('lines', qfl)
@@ -514,10 +1086,10 @@ function! fzf#vim#_lines(all)
     endif
     let linefmt = s:blue("%2d\t", "TabLine")."%s".s:yellow("\t%4d ", "LineNr")."\t%s"
     call extend(b == buf ? cur : rest,
-    \ filter(
-    \   map(lines,
-    \       '(!a:all && empty(v:val)) ? "" : printf(linefmt, b, bufname, v:key + 1, v:val)'),
-    \   'a:all || !empty(v:val)'))
+          \ filter(
+          \   map(lines,
+          \       '(!a:all && empty(v:val)) ? "" : printf(linefmt, b, bufname, v:key + 1, v:val)'),
+          \   'a:all || !empty(v:val)'))
   endfor
   return [display_bufnames, extend(cur, rest)]
 endfunction
@@ -528,10 +1100,13 @@ function! fzf#vim#lines(...)
   let [query, args] = (a:0 && type(a:1) == type('')) ?
         \ [a:1, a:000[1:]] : ['', a:000]
   return s:fzf('lines', {
-  \ 'source':  lines,
-  \ 'sink*':   s:function('s:line_handler'),
-  \ 'options': s:reverse_list(['--tiebreak=index', '--prompt', 'Lines> ', '--ansi', '--extended', '--nth='.nth.'..', '--tabstop=1', '--query', query, '--multi'])
-  \}, args)
+        \ 'source':  lines,
+        \ 'sink*':   s:function('s:line_handler'),
+        \ '_show':   'lines',
+        \ '_hint':   [],
+        \ '_paste':  1,
+        \ 'options': s:reverse_list(['--tiebreak=index', '--prompt', 'Lines> ', '--ansi', '--extended', '--nth='.nth.'..', '--tabstop=1', '--query', query, '--multi'])
+        \}, args)
 endfunction
 
 " ------------------------------------------------------------------
@@ -548,6 +1123,9 @@ function! s:buffer_line_handler(lines)
     let ltxt = join(chunks[1:], "\t")
     call add(qfl, {'filename': expand('%'), 'lnum': str2nr(ln), 'text': ltxt})
   endfor
+  if s:is_paste(a:lines)
+    return fzf#vim#paste(map(copy(qfl), 's:rstrip(v:val.text)'))
+  endif
   call s:action_for(a:lines[0])
   if !s:fill_quickfix('blines', qfl)
     execute split(a:lines[1], '\t')[0]
@@ -569,55 +1147,61 @@ function! fzf#vim#buffer_lines(...)
   let [query, args] = (a:0 && type(a:1) == type('')) ?
         \ [a:1, a:000[1:]] : ['', a:000]
   return s:fzf('blines', {
-  \ 'source':  s:buffer_lines(query),
-  \ 'sink*':   s:function('s:buffer_line_handler'),
-  \ 'options': s:reverse_list(['+m', '--tiebreak=index', '--multi', '--prompt', 'BLines> ', '--ansi', '--extended', '--nth=2..', '--tabstop=1'])
-  \}, args)
+        \ 'source':  s:buffer_lines(query),
+        \ 'sink*':   s:function('s:buffer_line_handler'),
+        \ '_show':   'blines',
+        \ '_hint':   [],
+        \ '_paste':  1,
+        \ 'options': s:reverse_list(['+m', '--tiebreak=index', '--multi', '--prompt', 'BLines> ', '--ansi', '--extended', '--nth=2..', '--tabstop=1'])
+        \}, args)
 endfunction
 
 " ------------------------------------------------------------------
 " Colors
 " ------------------------------------------------------------------
-function! s:colors_exit(code)
-  if exists('s:colors_name')
-    if a:code > 0 && s:colors_name != g:colors_name
-      execute 'colo' s:colors_name
-    endif
-    unlet s:colors_name
+function! s:colors_exit(fifo, original, code)
+  if !empty(a:original) && a:code > 0 && a:original !=# get(g:, 'colors_name', '')
+    execute 'colo' a:original
   endif
-  call fzf#vim#ipc#stop()
+  call fzf#vim#ipc#stop(a:fifo)
 endfunction
 
 function! fzf#vim#colors(...)
-  let colors = split(globpath(&rtp, "colors/*.vim"), "\n")
-  if has('packages')
-    let colors += split(globpath(&packpath, "pack/*/opt/*/colors/*.vim"), "\n")
-  endif
-  let colors = fzf#vim#_uniq(map(colors, "fnamemodify(v:val, ':t')[:-5]"))
+  let colors = getcompletion('', 'color')
 
   " Put the current colorscheme at the top
-  if exists('g:colors_name')
-    let s:colors_name = g:colors_name
-    let colors = [g:colors_name] + filter(colors, 'g:colors_name != v:val')
+  let original = get(g:, 'colors_name', '')
+  if !empty(original)
+    let colors = [original] + filter(colors, 'original != v:val')
   endif
 
   let spec = {
-  \ 'source':  colors,
-  \ 'sink':    'colo',
-  \ 'options': ['+m', '--prompt', 'Colors> ']
-  \}
+        \ 'source':  colors,
+        \ 'sink':    'colo',
+        \ 'options': ['+m', '--prompt', 'Colors> ']
+        \}
 
+  let fifo = ''
   if !a:1 " We can't set up IPC in fullscreen mode in Vim
     let fifo = fzf#vim#ipc#start({ msg -> execute('colo '.msg) })
     if len(fifo)
-      call extend(spec.options, ['--no-tmux', '--no-padding', '--no-margin', '--bind', 'focus:execute-silent:echo {} > '.fifo])
-      let spec.exit = s:function('s:colors_exit')
+      call extend(spec.options, ['--no-tmux', '--no-padding', '--no-margin', '--bind', 'focus:execute-silent:printf ''%s\n'' {} > '.fzf#shellescape(fifo)])
+      let spec.exit = function(s:function('s:colors_exit'), [fifo, original])
       let maxwidth = max(map(copy(colors), 'strwidth(v:val)'))
       let spec.window = { 'width': maxwidth + 8, 'height': len(colors) + 5 }
     endif
   endif
 
-  call s:fzf('colors', spec, a:000)
+  let ok = 0
+  try
+    call s:fzf('colors', spec, a:000)
+    let ok = 1
+  finally
+    " Nothing calls 'exit' if the run never started
+    if !ok && !empty(fifo)
+      call fzf#vim#ipc#stop(fifo)
+    endif
+  endtry
 endfunction
 
 " ------------------------------------------------------------------
@@ -625,9 +1209,12 @@ endfunction
 " ------------------------------------------------------------------
 function! fzf#vim#locate(query, ...)
   return s:fzf('locate', {
-  \ 'source':  'locate '.a:query,
-  \ 'options': '-m --prompt "Locate> "'
-  \}, a:000)
+        \ 'source':  'locate '.a:query,
+        \ '_paste':  1,
+        \ '_show':   'file',
+        \ '_hint':   [],
+        \ 'options': '-m --prompt "Locate> "'
+        \}, a:000)
 endfunction
 
 " ------------------------------------------------------------------
@@ -635,10 +1222,10 @@ endfunction
 " ------------------------------------------------------------------
 function! fzf#vim#_recent_files()
   return fzf#vim#_uniq(map(
-    \ filter([expand('%')], 'len(v:val)')
-    \   + filter(map(fzf#vim#_buflisted_sorted(), 'bufname(v:val)'), 'len(v:val)')
-    \   + filter(copy(v:oldfiles), "filereadable(fnamemodify(v:val, ':p'))"),
-    \ 'fnamemodify(v:val, ":~:.")'))
+        \ filter([expand('%')], 'len(v:val)')
+        \   + filter(map(fzf#vim#_buflisted_sorted(), 'bufname(v:val)'), 'len(v:val)')
+        \   + filter(copy(v:oldfiles), "filereadable(fnamemodify(v:val, ':p'))"),
+        \ 'fnamemodify(v:val, ":~:.")'))
 endfunction
 
 function! s:history_source(type)
@@ -648,8 +1235,7 @@ function! s:history_source(type)
   endif
   let fmt = s:yellow(' %'.len(string(max)).'d ', 'Number')
   let list = filter(map(range(1, max), 'histget(a:type, - v:val)'), '!empty(v:val)')
-  return extend([' :: Press '.s:magenta('CTRL-E', 'Special').' to edit'],
-    \ map(list, 'printf(fmt, len(list) - v:key)." ".v:val'))
+  return map(list, 'printf(fmt, len(list) - v:key)." ".v:val')
 endfunction
 
 nnoremap <plug>(-fzf-vim-do) :execute g:__fzf_command<cr>
@@ -665,9 +1251,8 @@ function! s:history_sink(type, lines)
   let key  = a:lines[0]
   let item = matchstr(a:lines[1], ' *[0-9]\+ *\zs.*')
   if key == 'ctrl-e'
-    call histadd(a:type, item)
     redraw
-    call feedkeys(a:type."\<up>", 'n')
+    call feedkeys(a:type.item, 'nt')
   else
     if a:type == ':'
       call histadd(a:type, item)
@@ -681,27 +1266,32 @@ function! s:cmd_history_sink(lines)
   call s:history_sink(':', a:lines)
 endfunction
 
-function! fzf#vim#command_history(...)
-  return s:fzf('history-command', {
-  \ 'source':  s:history_source(':'),
-  \ 'sink*':   s:function('s:cmd_history_sink'),
-  \ 'options': '+m --ansi --prompt="Hist:> " --header-lines=1 --expect=ctrl-e --tiebreak=index'}, a:000)
-endfunction
-
 function! s:search_history_sink(lines)
   call s:history_sink('/', a:lines)
 endfunction
 
+function! s:history_common(name, source, sinklist, prompt, args)
+  let footer = s:magenta('C-E', 'Special').' Edit'
+  return s:fzf(a:name, {
+  \ 'source':  a:source,
+  \ 'sink*':   a:sinklist,
+  \ 'options': ['+m', '--ansi', '--prompt', a:prompt, '--footer', footer, '--expect=ctrl-e', '--scheme=history']}, a:args)
+endfunction
+
+function! fzf#vim#command_history(...)
+  call s:history_common('history-command', s:history_source(':'), s:function('s:cmd_history_sink'), 'Hist:> ', a:000)
+endfunction
+
 function! fzf#vim#search_history(...)
-  return s:fzf('history-search', {
-  \ 'source':  s:history_source('/'),
-  \ 'sink*':   s:function('s:search_history_sink'),
-  \ 'options': '+m --ansi --prompt="Hist/> " --header-lines=1 --expect=ctrl-e --tiebreak=index'}, a:000)
+  call s:history_common('history-search', s:history_source('/'), s:function('s:search_history_sink'), 'Hist/> ', a:000)
 endfunction
 
 function! fzf#vim#history(...)
   return s:fzf('history-files', {
   \ 'source':  fzf#vim#_recent_files(),
+  \ '_paste':  1,
+  \ '_show':   'file',
+  \ '_hint':   [],
   \ 'options': ['-m', '--header-lines', !empty(expand('%')), '--prompt', 'Hist> ']
   \}, a:000)
 endfunction
@@ -711,8 +1301,11 @@ endfunction
 " ------------------------------------------------------------------
 
 function! s:get_git_root(dir)
+  if empty(a:dir) && exists('*FugitiveWorkTree')
+    return FugitiveWorkTree()
+  endif
   let dir = len(a:dir) ? a:dir : substitute(split(expand('%:p:h'), '[/\\]\.git\([/\\]\|$\)')[0], '^fugitive://', '', '')
-  let root = systemlist('git -C ' . fzf#shellescape(dir) . ' rev-parse --show-toplevel')[0]
+  silent let root = systemlist('git -C ' . shellescape(dir) . ' rev-parse --show-toplevel')[0]
   return v:shell_error ? '' : (len(a:dir) ? fnamemodify(a:dir, ':p') : root)
 endfunction
 
@@ -748,7 +1341,10 @@ function! fzf#vim#gitfiles(args, ...)
     return s:fzf('gfiles', {
     \ 'source':  source,
     \ 'dir':     root,
-    \ 'options': '-m --read0 --prompt "GitFiles> "'
+    \ '_paste':  1,
+    \ '_show':   'file',
+    \ '_hint':   [],
+    \ 'options': '--scheme path -m --read0 --prompt "GitFiles> "'
     \}, a:000)
   endif
 
@@ -763,10 +1359,14 @@ function! fzf#vim#gitfiles(args, ...)
       \ ? diff_prefix . 'diff -- {-1} ' . bar . ' delta --width $FZF_PREVIEW_COLUMNS --file-style=omit ' . bar . ' sed 1d'
       \ : diff_prefix . 'diff --color=always -- {-1} ' . bar . ' sed 1,4d',
     \ s:escape_for_bash(s:bin.preview))
-  let wrapped = fzf#wrap({
+  " Expose the paste funcref so that fzf#wrap binds the paste key in --expect
+  " and the common sink dispatches it (with the stripped paths via newsink).
+  let action = get(g:, 'fzf_action', s:default_action)
+  let actions = &modifiable ? extend(copy(action), {s:paste_key(): function('fzf#vim#paste')}) : action
+  let wrapped = s:wrap_with_action(actions, {
   \ 'source':  prefix . '-c color.status=always status --short --untracked-files=all',
   \ 'dir':     root,
-  \ 'options': ['--ansi', '--multi', '--nth', '2..,..', '--tiebreak=index', '--prompt', 'GitFiles?> ', '--preview', preview]
+  \ 'options': ['--scheme', 'path', '--ansi', '--multi', '--nth', '2..,..', '--tiebreak=index', '--prompt', 'GitFiles?> ', '--preview', preview]
   \})
   call s:remove_layout(wrapped)
   let wrapped.common_sink = remove(wrapped, 'sink*')
@@ -775,6 +1375,8 @@ function! fzf#vim#gitfiles(args, ...)
     return self.common_sink(lines)
   endfunction
   let wrapped['sink*'] = remove(wrapped, 'newsink')
+  let wrapped._show = 'gitstatus'
+  let wrapped._hint = []
   return s:fzf('gfiles-diff', wrapped, a:000)
 endfunction
 
@@ -805,7 +1407,11 @@ function! s:bufopen(lines)
   if len(a:lines) < 2
     return
   endif
-  let b = matchstr(a:lines[1], '\[\zs[0-9]*\ze\]')
+  if s:is_paste(a:lines)
+    return fzf#vim#paste(map(a:lines[1:],
+          \ "fnamemodify(bufname(str2nr(s:buffer_number(v:val))), ':~:.')"))
+  endif
+  let b = s:buffer_number(a:lines[1])
   if empty(a:lines[0]) && s:conf('buffers_jump', 0)
     let [t, w] = s:find_open_window(b)
     if t
@@ -815,6 +1421,17 @@ function! s:bufopen(lines)
   endif
   call s:action_for(a:lines[0])
   execute 'buffer' b
+endfunction
+
+function! s:buffers_exit(path, code)
+  let lines = filereadable(a:path) ? readfile(a:path) : []
+  call delete(a:path)
+  for line in lines
+    let b = s:buffer_number(line)
+    if !empty(b)
+      silent! execute 'bdelete' b
+    endif
+  endfor
 endfunction
 
 function! fzf#vim#_format_buffer(b)
@@ -851,13 +1468,24 @@ function! fzf#vim#buffers(...)
     let buffers = s:buflisted()
   endif
   let sorted = sort(buffers, 's:sort_buffers')
-  let header_lines = '--header-lines=' . (bufnr('') == get(sorted, 0, 0) ? 1 : 0)
   let tabstop = len(max(sorted)) >= 4 ? 9 : 8
-  return s:fzf('buffers', {
+  let delete_file = tempname()
+  " map() below rewrites sorted in place, so read the first buffer first
+  let first = get(sorted, 0, 0)
+  let spec = {
   \ 'source':  map(sorted, 'fzf#vim#_format_buffer(v:val)'),
   \ 'sink*':   s:function('s:bufopen'),
-  \ 'options': ['+m', '-x', '--tiebreak=index', header_lines, '--ansi', '-d', '\t', '--with-nth', '3..', '-n', '2,1..2', '--prompt', 'Buf> ', '--query', query, '--preview-window', '+{2}-/2', '--tabstop', tabstop]
-  \}, args)
+  \ 'exit':    function(s:function('s:buffers_exit'), [delete_file]),
+  \ '_paste':  1
+  \}
+  let spec._show = 'buffer'
+  let spec._hint = [['C-A-X', 'Unload', ['ctrl-alt-x']]]
+  let options = ['+m', '-x', '--tiebreak=index', '--ansi', '-d', '\t', '--with-nth', '3..', '-n', '2,1..2', '--prompt', 'Buf> ', '--query', query, '--preview-window', '+{2}/2', '--tabstop', tabstop, '--bind', 'ctrl-alt-x:execute-silent(echo {} >> '.fzf#shellescape(delete_file).')+exclude']
+  if bufnr('') == first
+    call extend(options, ['--sync', '--bind', 'start:pos:2'])
+  endif
+  call s:merge_opts(spec, options)
+  return s:fzf('buffers', spec, args)
 endfunction
 
 " ------------------------------------------------------------------
@@ -881,11 +1509,11 @@ function! s:ag_handler(name, lines)
     return
   endif
 
-  let multi_line = min([s:conf('grep_multi_line', 0), 2])
+  let multi_line = min([s:conf('grep_multi_line', 0), 1])
   let lines = []
   if multi_line && executable('perl')
     for idx in range(1, len(a:lines), multi_line + 1)
-      call add(lines, join(a:lines[idx:idx + multi_line + 1], ''))
+      call add(lines, join(a:lines[idx:idx + multi_line], ''))
     endfor
   else
     let lines = a:lines[1:]
@@ -894,6 +1522,10 @@ function! s:ag_handler(name, lines)
   let list = map(filter(lines, 'len(v:val)'), 's:ag_to_qf(v:val)')
   if empty(list)
     return
+  endif
+
+  if s:is_paste(a:lines)
+    return fzf#vim#paste(map(copy(list), 's:rstrip(v:val.text)'))
   endif
 
   call s:action_for(a:lines[0], list[0].filename, len(list) > 1)
@@ -938,9 +1570,12 @@ function! s:grep_multi_line(opts)
   let multi_line = s:conf('grep_multi_line', 0)
   if multi_line && executable('perl')
     let opts = copy(a:opts)
-    let opts.options = extend(copy(opts.options), ['--read0', '--highlight-line'])
-    let delim = multi_line > 1 ? '\n\0' : '\0'
-    return [opts, printf(" | perl -pe 's/\\n/%s/; s/^([^:]+:){2,3}/$&\\n  /'", delim)]
+    let extra = ['--read0', '--highlight-line']
+    if multi_line > 1
+      call extend(extra, ['--gap', multi_line - 1])
+    endif
+    let opts.options = extend(copy(opts.options), extra)
+    return [opts, printf(" | perl -pe 's/\\n/%s/; s/^([^:]+:){2,3}/$&\\n  /'", '\0')]
   endif
 
   return [a:opts, '']
@@ -962,12 +1597,15 @@ function! fzf#vim#grep(grep_command, ...)
   let opts = {
   \ 'options': ['--ansi', '--prompt', capname.'> ',
   \             '--multi', '--bind', 'alt-a:select-all,alt-d:deselect-all',
-  \             '--delimiter', ':', '--preview-window', '+{2}-/2']
+  \             '--delimiter', ':', '--preview-window', '+{2}/2']
   \}
   if len(args) && type(args[0]) == s:TYPE.bool
     call remove(args, 0)
   endif
 
+  let opts._paste = 1
+  let opts._show = 'grep'
+  let opts._hint = [['A-a/d', 'Select/deselect all', ['alt-a', 'alt-d']]]
   function! opts.sink(lines) closure
     return s:ag_handler(get(opts, 'name', name), a:lines)
   endfunction
@@ -998,11 +1636,11 @@ function! fzf#vim#grep2(command_prefix, query, ...)
   let name = join(words, '-')
   let fallback = s:is_win ? '' : ' || :'
   let opts = {
-  \ 'source': s:is_win ? 'cd .' : ':',
+  \ 'source':  s:is_win ? 'cd .' : ':',
   \ 'options': ['--ansi', '--prompt', toupper(name).'> ', '--query', a:query,
   \             '--disabled',
   \             '--multi', '--bind', 'alt-a:select-all,alt-d:deselect-all',
-  \             '--delimiter', ':', '--preview-window', '+{2}-/2']
+  \             '--delimiter', ':', '--preview-window', '+{2}/2']
   \}
 
   let [opts, suffix] = s:grep_multi_line(opts)
@@ -1013,6 +1651,9 @@ function! fzf#vim#grep2(command_prefix, query, ...)
   if len(args) && type(args[0]) == s:TYPE.bool
     call remove(args, 0)
   endif
+  let opts._paste = 1
+  let opts._show = 'grep'
+  let opts._hint = [['A-a/d', 'Select/deselect all', ['alt-a', 'alt-d']]]
   function! opts.sink(lines) closure
     return s:ag_handler(name, a:lines)
   endfunction
@@ -1023,6 +1664,17 @@ endfunction
 " ------------------------------------------------------------------
 " BTags
 " ------------------------------------------------------------------
+" ctags leaves a tab inside a pattern as it found it, and splitting the line on
+" tabs would cut the address short, leaving a fragment that matches some other
+" line. '\t' matches the same text and keeps the field the line's third. Only the
+" ';"' terminator says where the address ends, so a line without one is left as
+" it is rather than guessed at
+function! s:tabs_in_address(line)
+  return substitute(a:line, '^\%([^\t]*\t\)\{2}\zs'.s:tag_address_part
+        \ .'\%(;'.s:tag_address_part.'\)*\ze;"\t',
+        \ '\=substitute(submatch(0), "\t", ''\\t'', "g")', '')
+endfunction
+
 function! s:btags_source(tag_cmds)
   if !filereadable(expand('%'))
     throw 'Save the file first'
@@ -1039,27 +1691,80 @@ function! s:btags_source(tag_cmds)
   elseif empty(lines)
     throw 'No tags found'
   endif
-  return map(s:align_lists(map(lines, 'split(v:val, "\t")')), 'join(v:val, "\t")')
+  return map(s:align_lists(map(map(lines, 's:tabs_in_address(v:val)'),
+        \ 'split(v:val, "\t")')), 'join(v:val, "\t")')
 endfunction
 
-function! s:btags_sink(lines)
+" Position to return to with CTRL-T. Captured before fzf opens, because the
+" show key can move the window before the sink runs
+function! s:current_position()
+  let pos = getpos('.')
+  let pos[0] = bufnr('')
+  return pos
+endfunction
+
+function! s:end_tagstack_with(tagname, from_position)
+  " Builtin tag jumps push nothing when 'tagstack' is off
+  if !&tagstack || !exists('*settagstack')
+    return
+  endif
+  let winid = win_getid()
+  let stack = gettagstack(winid)
+  let item = {
+    \ 'bufnr': a:from_position[0],
+    \ 'from': a:from_position,
+    \ 'tagname': a:tagname}
+  let stack['items'] = [item]
+  return settagstack(winid, stack, 't')
+endfunction
+
+function! s:btags_sink(from, lines)
   if len(a:lines) < 2
     return
   endif
+  if s:is_paste(a:lines)
+    return fzf#vim#paste(map(a:lines[1:], 's:strip(split(v:val, "\t")[0])'))
+  endif
+  let tagname = ''
   call s:action_for(a:lines[0])
   let qfl = []
-  for line in a:lines[1:]
-    call s:execute_silent(split(line, "\t")[2])
-    call add(qfl, {'filename': expand('%'), 'lnum': line('.'), 'text': getline('.')})
-  endfor
+  try
+    " Searched with the settings s:tags_sink and the CTRL-O callback use, and a
+    " failing address must not drop the rest of the selection
+    let [magic, &magic, wrapscan, &wrapscan, ic, &ignorecase] =
+          \ [&magic, 0, &wrapscan, 1, &ignorecase, 0]
+    for line in a:lines[1:]
+      try
+        let parts = split(line, "\t")
+        let excmd = len(parts) > 2 ? s:tag_address(parts[2], 0) : ''
+        if empty(excmd)
+          throw 'Unsupported tag address: '.s:strip(get(parts, 0, line))
+        endif
+        call s:execute_tag_address(excmd)
+        call add(qfl, {'filename': expand('%'), 'lnum': line('.'), 'text': getline('.')})
+        if empty(tagname)
+          let tagname = s:strip(parts[0])
+        endif
+      catch /^Vim:Interrupt$/
+        break
+      catch
+        call s:warn(v:exception)
+      endtry
+    endfor
+  finally
+    let [&magic, &wrapscan, &ignorecase] = [magic, wrapscan, ic]
+  endtry
 
   if len(qfl) > 1
     " Go back to the original position
     normal! g`'
     " Because 'listproc' will use 'cfirst' to go to the first item in the list
     call s:fill_quickfix('btags', qfl)
-  else
+  elseif len(qfl) == 1
     normal! zvzz
+  endif
+  if !empty(tagname)
+    call s:end_tagstack_with(tagname, a:from)
   endif
 endfunction
 
@@ -1078,8 +1783,11 @@ function! fzf#vim#buffer_tags(query, ...)
   try
     return s:fzf('btags', {
     \ 'source':  s:btags_source(tag_cmds),
-    \ 'sink*':   s:function('s:btags_sink'),
-    \ 'options': s:reverse_list(['-m', '-d', '\t', '--with-nth', '1,4..', '-n', '1', '--prompt', 'BTags> ', '--query', a:query, '--preview-window', '+{3}-/2'])}, args)
+    \ 'sink*':   function(s:function('s:btags_sink'), [s:current_position()]),
+    \ '_show':   'btags',
+    \ '_hint':   [],
+    \ '_paste':  1,
+    \ 'options': s:reverse_list(['-m', '-d', '\t', '--with-nth', '1,4..', '-n', '1', '--prompt', 'BTags> ', '--query', a:query, '--preview-window', '+{3}/2'])}, args)
   catch
     return s:warn(v:exception)
   endtry
@@ -1088,35 +1796,51 @@ endfunction
 " ------------------------------------------------------------------
 " Tags
 " ------------------------------------------------------------------
-function! s:tags_sink(lines)
+function! s:tags_sink(from, lines)
   if len(a:lines) < 2
     return
+  endif
+
+  if s:is_paste(a:lines)
+    return fzf#vim#paste(map(a:lines[1:], 's:strip(split(v:val, "\t")[0])'))
   endif
 
   " Remember the current position
   let buf = bufnr('')
   let view = winsaveview()
+  let tagname = ''
 
   let qfl = []
+  let opened = 0
   let [key; list] = a:lines
 
   try
-    let [magic, &magic, wrapscan, &wrapscan, acd, &acd] = [&magic, 0, &wrapscan, 1, &acd, 0]
+    let [magic, &magic, wrapscan, &wrapscan, acd, &acd, ic, &ignorecase] =
+          \ [&magic, 0, &wrapscan, 1, &acd, 0, &ignorecase, 0]
     for line in list
       try
         let parts   = split(line, '\t\zs')
-        let excmd   = matchstr(join(parts[2:-2], '')[:-2], '^.\{-}\ze;\?"\t')
+        let excmd   = s:tag_address(join(parts[2:-2], '')[:-2], 1)
+        if empty(excmd)
+          throw 'Unsupported tag address: '.s:strip(get(parts, 0, line))
+        endif
         let base    = fnamemodify(parts[-1], ':h')
         let relpath = parts[1][:-2]
         let abspath = relpath =~ (s:is_win ? '^[A-Z]:\' : '^/') ? relpath : join([base, relpath], '/')
 
+        " fnamemodify(), not expand(), which runs backticks in the name
+        let abspath = fnamemodify(abspath, ':p')
         if len(list) == 1
-          call s:action_for(key, expand(abspath, 1))
+          call s:action_for(key, abspath)
         else
-          call s:open(expand(abspath, 1))
+          call s:open(abspath)
         endif
-        call s:execute_silent(excmd)
+        let opened = 1
+        call s:execute_tag_address(excmd)
         call add(qfl, {'filename': expand('%'), 'lnum': line('.'), 'text': getline('.')})
+        if empty(tagname)
+          let tagname = s:strip(parts[0])
+        endif
       catch /^Vim:Interrupt$/
         break
       catch
@@ -1124,7 +1848,7 @@ function! s:tags_sink(lines)
       endtry
     endfor
   finally
-    let [&magic, &wrapscan, &acd] = [magic, wrapscan, acd]
+    let [&magic, &wrapscan, &acd, &ignorecase] = [magic, wrapscan, acd, ic]
   endtry
 
   if len(qfl) > 1
@@ -1138,8 +1862,22 @@ function! s:tags_sink(lines)
     call s:action_for(key, qfl[0].filename, 1)
 
     call s:fill_quickfix('tags', qfl)
-  else
+  elseif opened
+    " Entries opened in the loop take the action only when one was selected, so
+    " the last one standing of a multi-selection still owes the key its action.
+    " The loop opened it in the starting window, which goes back as it was first
+    if len(qfl) == 1 && len(list) > 1
+      call s:execute_silent('b '.buf)
+      call winrestview(view)
+      call s:action_for(key, qfl[0].filename)
+      call cursor(qfl[0].lnum, 1)
+    endif
+    " An address that no longer matches still opened the file, so open the fold
+    " it landed in and centre it
     normal! ^zvzz
+  endif
+  if !empty(tagname)
+    call s:end_tagstack_with(tagname, a:from)
   endif
 endfunction
 
@@ -1182,7 +1920,10 @@ function! fzf#vim#tags(query, ...)
   let args = insert(map(tagfiles, 'fzf#shellescape(fnamemodify(v:val, ":p"))'), fzf#shellescape(a:query), 0)
   return s:fzf('tags', {
   \ 'source':  join(['perl', fzf#shellescape(s:bin.tags), join(args)]),
-  \ 'sink*':   s:function('s:tags_sink'),
+  \ 'sink*':   function(s:function('s:tags_sink'), [s:current_position()]),
+  \ '_show':   'tags',
+  \ '_hint':   [],
+  \ '_paste':  1,
   \ 'options': extend(opts, ['--nth', '1..2', '-m', '-d', '\t', '--tiebreak=begin', '--prompt', 'Tags> ', '--query', a:query])}, a:000)
 endfunction
 
@@ -1226,9 +1967,9 @@ function! s:command_sink(lines)
   endif
   let cmd = matchstr(a:lines[1], s:tab.'\zs\S*\ze'.s:tab)
   if empty(a:lines[0])
-    call feedkeys(':'.cmd.(a:lines[1][0] == '!' ? '' : ' '), 'n')
+    call feedkeys(':'.cmd.(a:lines[1][0] == '!' ? '' : ' '), 'nt')
   else
-    call feedkeys(':'.cmd."\<cr>", 'n')
+    call feedkeys(':'.cmd."\<cr>", 'nt')
   endif
 endfunction
 
@@ -1274,7 +2015,7 @@ function! fzf#vim#commands(...)
   \ 'source':  extend(extend(list[0:0], map(list[1:], 's:format_cmd(v:val)')), s:excmds()),
   \ 'sink*':   s:function('s:command_sink'),
   \ 'options': '--ansi --expect '.s:conf('commands_expect', 'ctrl-x').
-  \            ' --tiebreak=index --header-lines 1 -x --prompt "Commands> " -n2,3,2..3 --tabstop=1 -d "\t"'}, a:000)
+  \            ' --tiebreak=index --header-lines 1 -x --prompt "Commands> " -n2,3,2..3 --tabstop=1 -d "\t" --list-border --header-border inline --info inline-right --no-separator'}, a:000)
 endfunction
 
 " ------------------------------------------------------------------
@@ -1292,6 +2033,11 @@ endfunction
 function! s:changes_sink(lines)
   if len(a:lines) < 2
     return
+  endif
+
+  if s:is_paste(a:lines)
+    " buf offset line col text -> the text column
+    return fzf#vim#paste(map(a:lines[1:], 's:rest_after_columns(v:val, 4)'))
   endif
 
   call s:action_for(a:lines[0])
@@ -1334,7 +2080,10 @@ function! fzf#vim#changes(...)
   return s:fzf('changes', {
   \ 'source':  all_changes,
   \ 'sink*':   s:function('s:changes_sink'),
-  \ 'options': printf('+m -x --ansi --tiebreak=index --header-lines=1 --cycle --scroll-off 999 --sync --bind start:pos:%d --prompt "Changes> "', cursor)}, a:000)
+  \ '_show':   'changes',
+  \ '_hint':   [],
+  \ '_paste':  1,
+  \ 'options': printf('+m -x --ansi --tiebreak=index --header-lines=1 --cycle --scroll-off 999 --sync --bind start:pos:%d --prompt "Changes> " --list-border --header-border inline --info inline-right --no-separator', cursor)}, a:000)
 endfunction
 
 " ------------------------------------------------------------------
@@ -1348,19 +2097,36 @@ function! s:mark_sink(lines)
   if len(a:lines) < 2
     return
   endif
+  if s:is_paste(a:lines)
+    " mark line col file/text -> the file/text column
+    return fzf#vim#paste(map(a:lines[1:], 's:rest_after_columns(v:val, 3)'))
+  endif
   call s:action_for(a:lines[0])
   execute 'normal! `'.matchstr(a:lines[1], '\S').'zz'
 endfunction
 
-function! fzf#vim#marks(...)
+function! fzf#vim#marks(...) abort
+  let [initial_marks, extra] = (a:0 && type(a:1) == type('')) ?
+      \ [a:1, a:000[1:]] : ['', a:000]
+
   redir => cout
-  silent marks
+  execute 'silent! marks' initial_marks
   redir END
+
   let list = split(cout, "\n")
+
+  " If first line is not the expected header, no marks found
+  if empty(list) || list[0] =~# '^E'
+    return s:warn('No marks found')
+  endif
+
   return s:fzf('marks', {
   \ 'source':  extend(list[0:0], map(list[1:], 's:format_mark(v:val)')),
   \ 'sink*':   s:function('s:mark_sink'),
-  \ 'options': '+m -x --ansi --tiebreak=index --header-lines 1 --tiebreak=begin --prompt "Marks> "'}, a:000)
+  \ '_show':   'marks',
+  \ '_hint':   [],
+  \ '_paste':  1,
+  \ 'options': '+m -x --ansi --tiebreak=index --header-lines 1 --tiebreak=begin --prompt "Marks> " --list-border --header-border inline --info inline-right --no-separator'}, extra)
 endfunction
 
 " ------------------------------------------------------------------
@@ -1373,13 +2139,13 @@ function! s:jump_format(line)
   return line
 endfunction
 
-function! s:jump_sink(lines)
+function! s:jump_sink(pos, lines)
   if len(a:lines) < 2
     return
   endif
   keepjumps call s:action_for(a:lines[0])
   let idx = str2nr(a:lines[1])
-  let delta = idx - s:jump_current - 1
+  let delta = idx - a:pos - 1
   if delta < 0
     execute 'normal! ' . -delta . "\<C-O>"
   else
@@ -1393,7 +2159,7 @@ function! fzf#vim#jumps(...)
   if empty(jumps)
     return s:warn('No jumps')
   endif
-  let s:jumplist = []
+  let jumplist = []
   for idx in range(len(jumps))
     let jump = jumps[idx]
     let loc = expand('#'.jump.bufnr.':p:~:.')
@@ -1405,14 +2171,13 @@ function! fzf#vim#jumps(...)
       let loc .= ':'.jump.col
     endif
     let line = printf('%-2d %s: %s', idx+1, loc, getbufoneline(jump.bufnr, jump.lnum))
-    call add(s:jumplist, line)
+    call add(jumplist, line)
   endfor
-  let s:jump_current = pos
   let current = -pos-1
   return s:fzf('jumps', {
-  \ 'source'  : map(s:jumplist, 's:jump_format(v:val)'),
-  \ 'sink*'   : s:function('s:jump_sink'),
-  \ 'options' : ['+m', '-x', '--ansi', '--tiebreak=index', '--cycle', '--scroll-off=999', '--sync', '--bind', 'start:pos('.current.')+offset-middle', '--tac', '--tiebreak=begin', '--prompt', 'Jumps> ', '--preview-window', '+{3}-/2', '--tabstop=2', '--delimiter', '[:\s]+'],
+  \ 'source':  map(jumplist, 's:jump_format(v:val)'),
+  \ 'sink*':   function(s:function('s:jump_sink'), [pos]),
+  \ 'options': ['+m', '-x', '--ansi', '--tiebreak=index', '--cycle', '--scroll-off=999', '--sync', '--bind', 'start:pos('.current.')+offset-middle', '--tac', '--tiebreak=begin', '--prompt', 'Jumps> ', '--preview-window', '+{3}/2', '--tabstop=2', '--delimiter', '[:\s]+'],
   \ }, a:000)
 endfunction
 
@@ -1435,16 +2200,25 @@ function! fzf#vim#helptags(...)
   let sorted = sort(split(globpath(&runtimepath, 'doc/tags', 1), '\n'))
   let tags = exists('*uniq') ? uniq(sorted) : fzf#vim#_uniq(sorted)
 
-  if exists('s:helptags_script')
-    silent! call delete(s:helptags_script)
-  endif
-  let s:helptags_script = tempname()
+  let script = tempname()
 
-  call writefile(['for my $filename (@ARGV) { open(my $file,q(<),$filename) or die; while (<$file>) { /(.*?)\t(.*?)\t(.*)/; push @lines, sprintf(qq('.s:green('%-40s', 'Label').'\t%s\t%s\t%s\n), $1, $2, $filename, $3); } close($file) or die; } print for sort @lines;'], s:helptags_script)
-  return s:fzf('helptags', {
-  \ 'source': 'perl '.fzf#shellescape(s:helptags_script).' '.join(map(tags, 'fzf#shellescape(v:val)')),
+  call writefile(['for my $filename (@ARGV) { open(my $file,q(<),$filename) or die; while (<$file>) { /(.*?)\t(.*?)\t(.*)/; push @lines, sprintf(qq('.s:green('%-40s', 'Label').'\t%s\t%s\t%s\n), $1, $2, $filename, $3); } close($file) or die; } print for sort @lines;'], script)
+  let spec = {
+  \ 'source': 'perl '.fzf#shellescape(script).' '.join(map(tags, 'fzf#shellescape(v:val)')),
   \ 'sink':    s:function('s:helptag_sink'),
-  \ 'options': ['--ansi', '+m', '--tiebreak=begin', '--with-nth', '..3']}, a:000)
+  \ 'exit':    { _ -> delete(script) },
+  \ 'options': ['--ansi', '+m', '--tiebreak=begin', '--with-nth', '..3']}
+  let ok = 0
+  try
+    let result = s:fzf('helptags', spec, a:000)
+    let ok = 1
+    return result
+  finally
+    " Nothing calls 'exit' if the run never started
+    if !ok
+      call delete(script)
+    endif
+  endtry
 endfunction
 
 " ------------------------------------------------------------------
@@ -1490,7 +2264,7 @@ function! fzf#vim#windows(...)
   return s:fzf('windows', {
   \ 'source':  extend(['Tab Win     Name'], lines),
   \ 'sink':    s:function('s:windows_sink'),
-  \ 'options': '+m --ansi --tiebreak=begin --header-lines=1 --tabstop=1 -d "\t"'}, a:000)
+  \ 'options': '+m --ansi --tiebreak=begin --header-lines=1 --tabstop=1 -d "\t" --list-border --header-border inline --info inline-right --no-separator'}, a:000)
 endfunction
 
 " ------------------------------------------------------------------
@@ -1513,6 +2287,10 @@ function! s:commits_sink(lines)
     let hashes = join(filter(map(a:lines[1:], 'matchstr(v:val, pat)'), 'len(v:val)'))
     return s:yank_to_register(hashes)
   end
+
+  if s:is_paste(a:lines)
+    return fzf#vim#paste(filter(map(a:lines[1:], 'matchstr(v:val, pat)'), 'len(v:val)'))
+  endif
 
   let diff = a:lines[0] == 'ctrl-d'
   let Cmd = get(get(g:, 'fzf_action', s:default_action), a:lines[0], '')
@@ -1575,18 +2353,26 @@ function! s:commits(range, buffer_local, args)
     let command = 'Commits'
   endif
 
-  let expect_keys = join(keys(get(g:, 'fzf_action', s:default_action)), ',')
+  " Only string actions are meaningful for the commits sink; the paste key is
+  " handled explicitly in s:commits_sink (pastes the commit hashes), and only
+  " when the current buffer can be modified.
+  let action = get(g:, 'fzf_action', s:default_action)
+  let expect_keys = filter(keys(action), 'type(action[v:val]) == s:TYPE.string')
+  if &modifiable
+    call add(expect_keys, s:paste_key())
+  endif
   let options = {
   \ 'source':  source,
   \ 'sink*':   s:function('s:commits_sink'),
-  \ 'options': s:reverse_list(['--ansi', '--multi', '--tiebreak=index',
-  \   '--inline-info', '--prompt', command.'> ', '--bind=ctrl-s:toggle-sort',
-  \   '--header', ':: Press '.s:magenta('CTRL-S', 'Special').' to toggle sort, '.s:magenta('CTRL-Y', 'Special').' to yank commit hashes',
-  \   '--expect=ctrl-y,'.expect_keys])
+  \ '_show':   'commit',
+  \ '_hint':   [['C-S', 'Toggle sort', ['ctrl-s']], ['C-Y', 'Yank hashes', ['ctrl-y']]],
+  \ 'options': s:reverse_list(['--ansi', '--multi', '--scheme=history',
+  \   '--prompt', command.'> ', '--bind=ctrl-s:toggle-sort',
+  \   '--expect=ctrl-y,'.join(expect_keys, ',')])
   \ }
 
   if a:buffer_local
-    let options.options[-2] .= ', '.s:magenta('CTRL-D', 'Special').' to diff'
+    call add(options._hint, ['C-D', 'Diff', ['ctrl-d']])
     let options.options[-1] .= ',ctrl-d'
   endif
 
@@ -1657,19 +2443,19 @@ function! s:highlight_keys(str)
         \ '<Plug>', s:blue('<Plug>', 'SpecialKey'), 'g')
 endfunction
 
-function! s:key_sink(line)
+function! s:key_sink(gv, cnt, reg, op, line)
   let key = matchstr(a:line, '^\S*')
   redraw
-  call feedkeys(s:map_gv.s:map_cnt.s:map_reg, 'n')
-  call feedkeys(s:map_op.
+  call feedkeys(a:gv.a:cnt.a:reg, 'n')
+  call feedkeys(a:op.
         \ substitute(key, '<[^ >]\+>', '\=eval("\"\\".submatch(0)."\"")', 'g'))
 endfunction
 
 function! fzf#vim#maps(mode, ...)
-  let s:map_gv  = a:mode == 'x' ? 'gv' : ''
-  let s:map_cnt = v:count == 0 ? '' : v:count
-  let s:map_reg = empty(v:register) ? '' : ('"'.v:register)
-  let s:map_op  = a:mode == 'o' ? v:operator : ''
+  let gv  = a:mode == 'x' ? 'gv' : ''
+  let cnt = v:count == 0 ? '' : v:count
+  let reg = empty(v:register) ? '' : ('"'.v:register)
+  let op  = a:mode == 'o' ? v:operator : ''
 
   redir => cout
   silent execute 'verbose' a:mode.'map'
@@ -1697,7 +2483,7 @@ function! fzf#vim#maps(mode, ...)
   let pcolor  = a:mode == 'x' ? 9 : a:mode == 'o' ? 10 : 12
   return s:fzf('maps', {
   \ 'source':  colored,
-  \ 'sink':    s:function('s:key_sink'),
+  \ 'sink':    function(s:function('s:key_sink'), [gv, cnt, reg, op]),
   \ 'options': '--prompt "Maps ('.a:mode.')> " --ansi --no-hscroll --nth 1,.. --color prompt:'.pcolor}, a:000)
 endfunction
 
@@ -1713,8 +2499,8 @@ endfunction
 function! s:complete_trigger()
   let opts = copy(s:opts)
   call s:prepend_opts(opts, ['+m', '-q', s:query])
-  let opts['sink*'] = s:function('s:complete_insert')
-  let s:reducer = s:pluck(opts, 'reducer', s:function('s:first_line'))
+  let Reducer = s:pluck(opts, 'reducer', s:function('s:first_line'))
+  let opts['sink*'] = function(s:function('s:complete_insert'), [s:query, s:eol, Reducer])
   call fzf#run(opts)
 endfunction
 
@@ -1723,21 +2509,21 @@ function! s:first_line(lines)
   return a:lines[0]
 endfunction
 
-function! s:complete_insert(lines)
+function! s:complete_insert(query, eol, Reducer, lines)
   if empty(a:lines)
     return
   endif
 
-  let chars = strchars(s:query)
+  let chars = strchars(a:query)
   if     chars == 0 | let del = ''
   elseif chars == 1 | let del = '"_x'
   else              | let del = (chars - 1).'"_dvh'
   endif
 
-  let data = call(s:reducer, [a:lines])
+  let data = call(a:Reducer, [a:lines])
   let ve = &ve
   set ve=
-  execute 'normal!' ((s:eol || empty(chars)) ? '' : 'h').del.(s:eol ? 'a': 'i').data
+  execute 'normal!' ((a:eol || empty(chars)) ? '' : 'h').del.(a:eol ? 'a': 'i').data
   let &ve = ve
   if mode() =~ 't'
     call feedkeys('a', 'n')

@@ -24,8 +24,7 @@
 	url = https://github.com/vim-scripts/tagexplorer.vim.git
 [submodule "git-plugins/vim-markdown"]
 	path = git-plugins/vim-markdown
-	url = git@gitlab.com:to.masz.blasz.123-my/vim-markdown.git
-	# url = https://github.com/plasticboy/vim-markdown.git
+	url = https://github.com/plasticboy/vim-markdown.git
 [submodule "git-plugins/vim-signature"]
 	path = git-plugins/vim-signature
 	url = https://github.com/kshenoy/vim-signature.git
@@ -35,15 +34,6 @@
 [submodule "git-plugins/rust-cute-vim"]
 	path = git-plugins/rust-cute-vim
 	url = https://github.com/ticki/rust-cute-vim.git
-[submodule "git-plugins/ctrlp-fuzzy"]
-	path = git-plugins/ctrlp-fuzzy
-	url = https://github.com/ctrlpvim/ctrlp.vim.git
-[submodule "git-plugins/scratch"]
-	path = git-plugins/scratch
-	url = https://github.com/mtth/scratch.vim.git
-[submodule "git-plugins/cmake.vim"]
-	path = git-plugins/cmake.vim
-	url = https://github.com/jalcine/cmake.vim.git
 [submodule "git-plugins/vim-maximizer"]
 	path = git-plugins/vim-maximizer
 	url = https://github.com/szw/vim-maximizer.git
@@ -63,33 +53,9 @@
 [submodule "git-plugins/vim-bitbake"]
 	path = git-plugins/vim-bitbake
 	url = https://github.com/kergoth/vim-bitbake.git
-[submodule "git-plugins/vim-game-code-break"]
-	path = git-plugins/vim-game-code-break
-	url = https://github.com/johngrib/vim-game-code-break.git
 [submodule "git-plugins/vim-addon-mw-utils"]
 	path = git-plugins/vim-addon-mw-utils
 	url = https://github.com/MarcWeber/vim-addon-mw-utils.git
-[submodule "git-plugins/vimwiki"]
-	path = git-plugins/vimwiki
-	url = https://github.com/vimwiki/vimwiki.git
-[submodule "git-plugins/vim-debugstring"]
-	path = git-plugins/vim-debugstring
-	url = https://github.com/bergercookie/vim-debugstring.git
-[submodule "git-plugins/syntastic"]
-	path = git-plugins/syntastic
-	url = https://github.com/vim-syntastic/syntastic.git
-[submodule "git-plugins/notational-fzf-vim"]
-	path = git-plugins/notational-fzf-vim
-	url = https://github.com/Alok/notational-fzf-vim.git
-# [submodule "git-plugins/Conque-GDB"]
-# 	path = git-plugins/Conque-GDB
-# 	url = git@github.com/smiglo/Conque-GDB.git
-[submodule "git-plugins/vim-freemarker"]
-	path = git-plugins/vim-freemarker
-	url = https://github.com/andreshazard/vim-freemarker.git
-[submodule "git-plugins/cheat.sh-vim"]
-	path = git-plugins/cheat.sh-vim
-	url = https://github.com/dbeniamine/cheat.sh-vim.git
 [submodule "git-plugins/vim-buffest"]
 	path = git-plugins/vim-buffest
 	url = https://github.com/rbong/vim-buffest.git
@@ -102,9 +68,6 @@
 [submodule "git-plugins/gruvbox"]
 	path = git-plugins/gruvbox
 	url = https://github.com/morhetz/gruvbox.git
-[submodule "git-plugins/clang_complete"]
-	path = git-plugins/clang_complete
-	url = https://github.com/Rip-Rip/clang_complete.git
 [submodule "git-plugins/vim-man"]
 	path = git-plugins/vim-man
 	url = https://github.com/vim-utils/vim-man.git
@@ -132,3 +95,6 @@
 [submodule "git-plugins/typescript-vim"]
 	path = git-plugins/typescript-vim
 	url = https://github.com/leafgarland/typescript-vim.git
+[submodule "git-plugins/nerdtree-git-plugin"]
+	path = git-plugins/nerdtree-git-plugin
+	url = https://github.com/Xuyuanp/nerdtree-git-plugin.git

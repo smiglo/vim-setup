@@ -25,7 +25,7 @@ checkRemoteVim() { # {{{
 binary=$VIM_PATH
 if [[ -z $binary || ! -x "$binary" ]]; then
   echorm 2 "Binary vim ($binary) does not exist. Searching..."
-  if ${IS_MAC:-false}; then
+  if is-os mac; then
     list="~/Applications ~/Applications/vim /Applications /Applications/vim /Applications/Utilities /Applications/Utilities/vim"
     for i in $list; do
       [[ -d "$i/MacVim.app" ]] && binary="$i/MacVim.app/Contents/MacOS/Vim" && break
@@ -141,30 +141,8 @@ elif [[ "$1" == "--link" ]]; then # {{{
   exit 0
 fi # }}}
 if $use_gui; then # {{{
-  [[ "$PWD" != "/" ]] && server_name="${PWD/*\/}" || server_name="/"
-  if checkRemoteVim $1; then # {{{
-    server_name=$1
-    shift
-    name=mvim # }}}
-  else # Searching open session in parent folders # {{{
-    case "$name" in
-    m*|g*|r*|_m*|_g*|_r*)
-      dir=$PWD
-      while true; do
-        [[ "$dir" != "/" ]] && p=$(echo ${dir/*\/} | tr [a-z] [A-Z]) || p="/"
-        checkRemoteVim $p
-        [[ $? == 0 ]] && server_name=$p && break
-        [[ "$dir" == "/" ]] && break
-        dir=$(cd "$dir/.."; pwd)
-      done;;
-    esac
-  fi # }}}
-  # Graphic mode # {{{
-  case "$name" in
-  m*|g*|r*|_m*|_g*|_r*)
-    open_file_method="--remote-tab-silent"
-    opts=( -g "${opts[@]}" --servername $server_name );;
-  esac # }}}
+  open_file_method="--remote-tab-silent"
+  opts=( -g "${opts[@]}" --servername "VIM" )
 fi # }}}
 # Options for each of vim modes # {{{
 case "$name" in
@@ -441,6 +419,8 @@ if $git_merge_mode; then
   stdinRedit="</dev/tty"
 fi
 echorm "$binary ${opts[@]} ${optsEnd[@]} ${files[@]} $stdinRedit"
-type -p set-title-pane >/dev/null 2>&1 && export VIM_TITLE="vim: $(set-title-pane --get)"
+if ! $use_gui; then
+  type -p set-title-pane >/dev/null 2>&1 && export VIM_TITLE="vim: $(set-title-pane --get)"
+fi
 exec "$binary" "${opts[@]}" "${optsEnd[@]}" "${files[@]}" $stdinRedit
 # }}}
